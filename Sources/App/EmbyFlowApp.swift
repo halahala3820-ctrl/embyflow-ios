@@ -3,7 +3,7 @@ import AVFoundation
 
 @main
 struct EmbyFlowApp: App {
-    @State private var appState = AppState()
+    @StateObject private var appState = AppState()
 
     init() {
         configureAudioSession()
@@ -12,7 +12,7 @@ struct EmbyFlowApp: App {
     var body: some Scene {
         WindowGroup {
             RootShellView()
-                .environment(appState)
+                .environmentObject(appState)
                 .tint(AppTheme.accent)
         }
     }

@@ -11,7 +11,7 @@ import EmbyCore
 /// - Supports touch gestures, iPad non-blocking side drawer, Magic Keyboard shortcuts,
 ///   cross-episode audio/subtitle language inheritance, intro skipping, and standard Emby Sessions sync.
 public struct PlayerScreenView: View {
-    @Environment(AppState.self) private var appState
+    @EnvironmentObject private var appState: AppState
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.scenePhase) private var scenePhase
@@ -25,7 +25,7 @@ public struct PlayerScreenView: View {
     @State private var introWindow: IntroWindow?
     @State private var hasAutoSkippedIntro: Bool = false
 
-    @State private var controller = DualEngineController()
+    @StateObject private var controller = DualEngineController()
     @State private var isBoostSpeed: Bool = false
 
     @State private var showControls: Bool = true
@@ -171,20 +171,21 @@ public struct PlayerScreenView: View {
             }
         }
         .statusBarHidden(true)
-        .onKeyPress(.space) { togglePlayPause(); return .handled }
-        .onKeyPress(.leftArrow) { seek(by: -10); return .handled }
-        .onKeyPress(.rightArrow) { seek(by: 10); return .handled }
-        .onKeyPress("d") {
-            appState.danmakuStyle.enabled.toggle()
-            appState.persistState()
-            return .handled
-        }
-        .onChange(of: scenePhase) { _, phase in
+        .modifier(PlayerKeyboardShortcutsModifier(
+            onTogglePlayPause: { togglePlayPause() },
+            onSeekBackward: { seek(by: -10) },
+            onSeekForward: { seek(by: 10) },
+            onToggleDanmaku: {
+                appState.danmakuStyle.enabled.toggle()
+                appState.persistState()
+            }
+        ))
+        .onChange(of: scenePhase) { phase in
             if phase == .background {
                 Task { await reportProgress(force: true) }
             }
         }
-        .onChange(of: controller.currentTime) { _, newTime in
+        .onChange(of: controller.currentTime) { newTime in
             if appState.autoSkipIntro, !hasAutoSkippedIntro,
                let intro = introWindow, intro.contains(newTime) {
                 hasAutoSkippedIntro = true
@@ -215,7 +216,7 @@ public struct PlayerScreenView: View {
                 )
                 Task { await fetchManualDanmaku(episodeId: episode.episodeId, title: anime.animeTitle) }
             }
-            .environment(appState)
+            .environmentObject(appState)
         }
     }
 
@@ -262,11 +263,11 @@ public struct PlayerScreenView: View {
                     }
                 }, perform: {})
                 .gesture(
-                    MagnifyGesture()
-                        .onEnded { value in
+                    MagnificationGesture()
+                        .onEnded { magnification in
                             guard !isLocked else { return }
-                            let wantFill = value.magnification > 1.08
-                            let wantFit = value.magnification < 0.92
+                            let wantFill = magnification > 1.08
+                            let wantFit = magnification < 0.92
                             if wantFill && !controller.isAspectFill {
                                 controller.setAspectFill(true)
                                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -520,8 +521,7 @@ public struct PlayerScreenView: View {
     // MARK: - iPad Side Drawer / iPhone Overlay Panel
 
     private var sideDrawerOverlay: some View {
-        @Bindable var state = appState
-        return HStack(spacing: 0) {
+        HStack(spacing: 0) {
             Color.black.opacity(0.28)
                 .ignoresSafeArea()
                 .contentShape(Rectangle())
@@ -641,15 +641,15 @@ public struct PlayerScreenView: View {
                                 .controlSize(.small)
                             }
 
-                            Toggle("显示弹幕", isOn: $state.danmakuStyle.enabled)
-                            Toggle("合并重复", isOn: $state.danmakuStyle.mergeDuplicates)
-                            Toggle("屏蔽顶部", isOn: $state.danmakuStyle.hideTop)
-                            Toggle("屏蔽底部", isOn: $state.danmakuStyle.hideBottom)
-                            Toggle("屏蔽彩色", isOn: $state.danmakuStyle.hideColor)
+                            Toggle("显示弹幕", isOn: $appState.danmakuStyle.enabled)
+                            Toggle("合并重复", isOn: $appState.danmakuStyle.mergeDuplicates)
+                            Toggle("屏蔽顶部", isOn: $appState.danmakuStyle.hideTop)
+                            Toggle("屏蔽底部", isOn: $appState.danmakuStyle.hideBottom)
+                            Toggle("屏蔽彩色", isOn: $appState.danmakuStyle.hideColor)
                             Text("不透明度：\(Int(appState.danmakuStyle.opacity * 100))%").font(.caption)
-                            Slider(value: $state.danmakuStyle.opacity, in: 0.1...1.0, step: 0.05)
+                            Slider(value: $appState.danmakuStyle.opacity, in: 0.1...1.0, step: 0.05)
                             Text("字号缩放：\(String(format: "%.1fx", appState.danmakuStyle.fontScale))").font(.caption)
-                            Slider(value: $state.danmakuStyle.fontScale, in: 0.5...2.0, step: 0.1)
+                            Slider(value: $appState.danmakuStyle.fontScale, in: 0.5...2.0, step: 0.1)
                             Text("滚动速度：\(appState.danmakuStyle.speedStep) / 5").font(.caption)
                             Slider(
                                 value: Binding(
@@ -660,12 +660,12 @@ public struct PlayerScreenView: View {
                                 step: 1
                             )
                             Text("显示区域：\(Int(appState.danmakuStyle.areaRatio * 100))%").font(.caption)
-                            Slider(value: $state.danmakuStyle.areaRatio, in: 0.25...1.0, step: 0.25)
+                            Slider(value: $appState.danmakuStyle.areaRatio, in: 0.25...1.0, step: 0.25)
                             Text("时间偏移：\(String(format: "%+.1fs", appState.danmakuStyle.timeOffsetSeconds))").font(.caption)
-                            Slider(value: $state.danmakuStyle.timeOffsetSeconds, in: -10...10, step: 0.5)
+                            Slider(value: $appState.danmakuStyle.timeOffsetSeconds, in: -10...10, step: 0.5)
                         }
                         .foregroundStyle(.white)
-                        .onChange(of: appState.danmakuStyle) { _, _ in appState.persistState() }
+                        .onChange(of: appState.danmakuStyle) { _ in appState.persistState() }
                     }
                 }
             }
@@ -1087,4 +1087,24 @@ private struct HiddenSystemVolumeBridge: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: MPVolumeView, context: Context) {}
+}
+
+/// Gracefully enables iPad Magic Keyboard shortcuts on iPadOS 17+ while maintaining full iOS/iPadOS 16.0 compatibility.
+private struct PlayerKeyboardShortcutsModifier: ViewModifier {
+    let onTogglePlayPause: () -> Void
+    let onSeekBackward: () -> Void
+    let onSeekForward: () -> Void
+    let onToggleDanmaku: () -> Void
+
+    func body(content: Content) -> some View {
+        if #available(iOS 17.0, *) {
+            content
+                .onKeyPress(.space) { onTogglePlayPause(); return .handled }
+                .onKeyPress(.leftArrow) { onSeekBackward(); return .handled }
+                .onKeyPress(.rightArrow) { onSeekForward(); return .handled }
+                .onKeyPress("d") { onToggleDanmaku(); return .handled }
+        } else {
+            content
+        }
+    }
 }

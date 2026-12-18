@@ -40,8 +40,7 @@ final class MPVMetalLayer: CAMetalLayer {
 /// - `MPVKit` (`libmpv` + MoltenVK/Metal + VideoToolbox HDR/DV + libass) for 4K MKV / EAC3 / ASS / subrip
 /// - `AVPlayer` (native Apple PiP / AirPlay / ultra-low power) for native MP4 / MOV / HLS
 @MainActor
-@Observable
-public final class DualEngineController {
+public final class DualEngineController: ObservableObject {
     public static var isMPVAvailable: Bool {
         #if canImport(Libmpv)
         return true
@@ -50,14 +49,14 @@ public final class DualEngineController {
         #endif
     }
 
-    public private(set) var activeEngine: ActivePlaybackEngine = .avPlayer
-    public private(set) var isPlaying: Bool = false
-    public private(set) var isBuffering: Bool = false
-    public private(set) var currentTime: Double = 0
-    public private(set) var duration: Double = 1
-    public private(set) var bufferedSeconds: Double = 0
-    public private(set) var playbackRate: Float = 1.0
-    public private(set) var isAspectFill: Bool = false
+    @Published public private(set) var activeEngine: ActivePlaybackEngine = .avPlayer
+    @Published public private(set) var isPlaying: Bool = false
+    @Published public private(set) var isBuffering: Bool = false
+    @Published public private(set) var currentTime: Double = 0
+    @Published public private(set) var duration: Double = 1
+    @Published public private(set) var bufferedSeconds: Double = 0
+    @Published public private(set) var playbackRate: Float = 1.0
+    @Published public private(set) var isAspectFill: Bool = false
 
     public var onPlaybackEnded: (() -> Void)?
 
@@ -590,7 +589,7 @@ fileprivate final class MPVEngineHost: NSObject, @unchecked Sendable {
 // MARK: - SwiftUI Surface View
 
 public struct DualEngineSurfaceView: View {
-    let controller: DualEngineController
+    @ObservedObject var controller: DualEngineController
 
     public init(controller: DualEngineController) {
         self.controller = controller

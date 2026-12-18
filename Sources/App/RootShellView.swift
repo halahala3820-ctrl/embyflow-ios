@@ -11,7 +11,7 @@ public enum SidebarDestination: Hashable {
 }
 
 public struct RootShellView: View {
-    @Environment(AppState.self) private var appState
+    @EnvironmentObject private var appState: AppState
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     @State private var selectedTab: Int = 0
@@ -20,8 +20,6 @@ public struct RootShellView: View {
     public init() {}
 
     public var body: some View {
-        @Bindable var state = appState
-
         Group {
             if !appState.isSignedIn {
                 NavigationStack {
@@ -45,15 +43,15 @@ public struct RootShellView: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
-        .animation(.spring(duration: 0.28), value: appState.toastMessage)
-        .sheet(isPresented: $state.showLoginSheet) {
+        .animation(.spring(response: 0.28, dampingFraction: 0.85), value: appState.toastMessage)
+        .sheet(isPresented: $appState.showLoginSheet) {
             NavigationStack {
                 ServerLoginView(isInitialSetup: false)
             }
         }
-        .fullScreenCover(item: $state.activePlayback) { request in
+        .fullScreenCover(item: $appState.activePlayback) { request in
             PlayerScreenView(request: request)
-                .environment(appState)
+                .environmentObject(appState)
         }
     }
 
@@ -168,7 +166,7 @@ public struct RootShellView: View {
 }
 
 public struct RouteQuickMenu: View {
-    @Environment(AppState.self) private var appState
+    @EnvironmentObject private var appState: AppState
 
     public var body: some View {
         Menu {

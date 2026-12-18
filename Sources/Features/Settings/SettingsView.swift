@@ -2,7 +2,7 @@ import SwiftUI
 import EmbyCore
 
 public struct SettingsView: View {
-    @Environment(AppState.self) private var appState
+    @EnvironmentObject private var appState: AppState
 
     @State private var routeLatencies: [String: String] = [:]
     @State private var newBackupRoute: String = ""
@@ -16,8 +16,6 @@ public struct SettingsView: View {
     public init() {}
 
     public var body: some View {
-        @Bindable var state = appState
-
         Form {
             // MARK: Server & Multi-route management
             if let server = appState.activeServer {
@@ -79,18 +77,18 @@ public struct SettingsView: View {
             Section {
                 LabeledContent("增强解码内核", value: DualEngineController.isMPVAvailable ? "MPVKit (libmpv · HDR/DV 已就绪)" : "仅系统 AVPlayer")
 
-                Picker("播放内核策略", selection: $state.preferredEngine) {
+                Picker("播放内核策略", selection: $appState.preferredEngine) {
                     Text("自动（推荐）").tag(PlaybackEnginePreference.auto)
                     Text("MPVKit 硬解").tag(PlaybackEnginePreference.mpvKit)
                     Text("系统 AVPlayer").tag(PlaybackEnginePreference.avPlayer)
                 }
-                .onChange(of: appState.preferredEngine) { _, _ in appState.persistState() }
+                .onChange(of: appState.preferredEngine) { _ in appState.persistState() }
 
-                Toggle("启用 127.0.0.1 分块缓存代理", isOn: $state.preferLocalCacheProxy)
-                    .onChange(of: appState.preferLocalCacheProxy) { _, _ in appState.persistState() }
+                Toggle("启用 127.0.0.1 分块缓存代理", isOn: $appState.preferLocalCacheProxy)
+                    .onChange(of: appState.preferLocalCacheProxy) { _ in appState.persistState() }
 
-                Toggle("自动跳过片头（检测章节）", isOn: $state.autoSkipIntro)
-                    .onChange(of: appState.autoSkipIntro) { _, _ in appState.persistState() }
+                Toggle("自动跳过片头（检测章节）", isOn: $appState.autoSkipIntro)
+                    .onChange(of: appState.autoSkipIntro) { _ in appState.persistState() }
 
                 VStack(alignment: .leading) {
                     HStack {
@@ -99,7 +97,7 @@ public struct SettingsView: View {
                         Text("\(String(format: "%.1f", appState.videoCacheLimitGB)) GB")
                             .foregroundStyle(.secondary)
                     }
-                    Slider(value: $state.videoCacheLimitGB, in: 1...8, step: 0.5) { _ in
+                    Slider(value: $appState.videoCacheLimitGB, in: 1...8, step: 0.5) { _ in
                         appState.persistState()
                     }
                 }
@@ -111,17 +109,17 @@ public struct SettingsView: View {
 
             // MARK: Danmaku (/api/v2)
             Section("弹幕设置（兼容 /api/v2 接口）") {
-                TextField("弹幕接口地址（留空关闭弹幕）", text: $state.danmakuAPIURL)
+                TextField("弹幕接口地址（留空关闭弹幕）", text: $appState.danmakuAPIURL)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
                     .onSubmit { appState.persistState() }
 
-                Toggle("默认开启弹幕", isOn: $state.danmakuStyle.enabled)
-                    .onChange(of: appState.danmakuStyle.enabled) { _, _ in appState.persistState() }
+                Toggle("默认开启弹幕", isOn: $appState.danmakuStyle.enabled)
+                    .onChange(of: appState.danmakuStyle.enabled) { _ in appState.persistState() }
 
-                Toggle("合并重复弹幕", isOn: $state.danmakuStyle.mergeDuplicates)
-                    .onChange(of: appState.danmakuStyle.mergeDuplicates) { _, _ in appState.persistState() }
+                Toggle("合并重复弹幕", isOn: $appState.danmakuStyle.mergeDuplicates)
+                    .onChange(of: appState.danmakuStyle.mergeDuplicates) { _ in appState.persistState() }
 
                 VStack(alignment: .leading) {
                     HStack {
@@ -129,14 +127,14 @@ public struct SettingsView: View {
                         Spacer()
                         Text("\(Int(appState.danmakuStyle.opacity * 100))%").foregroundStyle(.secondary)
                     }
-                    Slider(value: $state.danmakuStyle.opacity, in: 0.1...1.0, step: 0.05) { _ in appState.persistState() }
+                    Slider(value: $appState.danmakuStyle.opacity, in: 0.1...1.0, step: 0.05) { _ in appState.persistState() }
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
                     Text("屏蔽词（逗号或换行分隔）").font(.footnote).foregroundStyle(.secondary)
                     TextField("例如：剧透, 刷屏, 广告", text: $blockedWordsText)
                         .textInputAutocapitalization(.never)
-                        .onChange(of: blockedWordsText) { _, newVal in
+                        .onChange(of: blockedWordsText) { newVal in
                             appState.danmakuStyle.blockedWords = DanmakuSeasonMatcher.parseBlockedWords(newVal)
                             appState.persistState()
                         }

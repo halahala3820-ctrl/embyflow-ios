@@ -1,5 +1,5 @@
 import Foundation
-import Observation
+import Combine
 import UIKit
 import EmbyCore
 
@@ -19,34 +19,33 @@ public struct PlaybackRequest: Identifiable, Hashable, Sendable {
 }
 
 @MainActor
-@Observable
-public final class AppState {
-    public var servers: [ServerProfile] = []
-    public var activeServerId: UUID?
-    public var views: [MediaItem] = []
+public final class AppState: ObservableObject {
+    @Published public var servers: [ServerProfile] = []
+    @Published public var activeServerId: UUID?
+    @Published public var views: [MediaItem] = []
 
-    public var preferredEngine: PlaybackEnginePreference = .auto
-    public var videoCacheLimitGB: Double = 2.0
-    public var preferLocalCacheProxy: Bool = true
-    public var autoSkipIntro: Bool = false
+    @Published public var preferredEngine: PlaybackEnginePreference = .auto
+    @Published public var videoCacheLimitGB: Double = 2.0
+    @Published public var preferLocalCacheProxy: Bool = true
+    @Published public var autoSkipIntro: Bool = false
 
-    public var danmakuAPIURL: String = ""
-    public var danmakuStyle: DanmakuStyle = DanmakuStyle()
-    public var danmakuSeasonPicks: [String: DanmakuSeasonPick] = [:]
+    @Published public var danmakuAPIURL: String = ""
+    @Published public var danmakuStyle: DanmakuStyle = DanmakuStyle()
+    @Published public var danmakuSeasonPicks: [String: DanmakuSeasonPick] = [:]
 
     /// Preferred audio & subtitle languages carried over automatically across episodes.
-    public var preferredAudioLanguage: String?
-    public var preferredSubtitleLanguage: String?
-    public var subtitlesDisabled: Bool = false
-    public var searchHistory: [String] = []
+    @Published public var preferredAudioLanguage: String?
+    @Published public var preferredSubtitleLanguage: String?
+    @Published public var subtitlesDisabled: Bool = false
+    @Published public var searchHistory: [String] = []
 
-    public var activePlayback: PlaybackRequest?
-    public var showLoginSheet: Bool = false
-    public var toastMessage: String?
+    @Published public var activePlayback: PlaybackRequest?
+    @Published public var showLoginSheet: Bool = false
+    @Published public var toastMessage: String?
 
     /// Remote debugging server for Windows users without a MacBook.
-    public var lanDebugEnabled: Bool = false
-    public var lanDebugURL: String?
+    @Published public var lanDebugEnabled: Bool = false
+    @Published public var lanDebugURL: String?
 
     public let client: EmbyClient
     public let snapshots: SnapshotStore
@@ -57,6 +56,7 @@ public final class AppState {
     public let isDemoMode: Bool
 
     private let defaultsKey = "embyflow.config.v1"
+    private var downloadsCancellable: AnyCancellable?
 
     public init() {
         let args = ProcessInfo.processInfo.arguments
@@ -72,6 +72,9 @@ public final class AppState {
         self.streamProxy = LocalStreamProxy(cacheDirectory: cachesDir.appendingPathComponent("video_chunks"))
         self.debugServer = LANDebugServer(diagnostics: .shared)
         self.downloads = OfflineDownloadManager()
+        self.downloadsCancellable = self.downloads.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
 
         if demo {
             self.servers = [DemoFixtures.server]

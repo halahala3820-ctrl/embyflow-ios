@@ -5,7 +5,7 @@ import EmbyCore
 /// Selecting an episode persists the season-level match + episode offset so all subsequent
 /// episodes of the same season auto-load danmaku accurately without re-searching.
 public struct DanmakuMatchSheet: View {
-    @Environment(AppState.self) private var appState
+    @EnvironmentObject private var appState: AppState
     @Environment(\.dismiss) private var dismiss
 
     let item: MediaItem
@@ -96,7 +96,7 @@ public struct DanmakuMatchSheet: View {
                     }
                     .overlay {
                         if animes.isEmpty {
-                            ContentUnavailableView("输入关键词搜索弹幕", systemImage: "text.bubble")
+                            EmbyEmptyStateView("输入关键词搜索弹幕", systemImage: "text.bubble")
                         }
                     }
                 }

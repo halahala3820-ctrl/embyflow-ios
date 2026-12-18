@@ -2,7 +2,7 @@ import SwiftUI
 import EmbyCore
 
 public struct ServerLoginView: View {
-    @Environment(AppState.self) private var appState
+    @EnvironmentObject private var appState: AppState
     @Environment(\.dismiss) private var dismiss
 
     let isInitialSetup: Bool

@@ -169,3 +169,51 @@ public struct WideContinueCard: View {
         .frame(width: width)
     }
 }
+
+/// Cross-version empty / error state view compatible with iOS 16.0+ and iPadOS 16.0+.
+public struct EmbyEmptyStateView: View {
+    let title: String
+    let systemImage: String
+    let description: String?
+    let actionTitle: String?
+    let action: (() -> Void)?
+
+    public init(
+        _ title: String,
+        systemImage: String,
+        description: String? = nil,
+        actionTitle: String? = nil,
+        action: (() -> Void)? = nil
+    ) {
+        self.title = title
+        self.systemImage = systemImage
+        self.description = description
+        self.actionTitle = actionTitle
+        self.action = action
+    }
+
+    public var body: some View {
+        VStack(spacing: 12) {
+            Image(systemName: systemImage)
+                .font(.system(size: 42))
+                .foregroundStyle(.secondary)
+            Text(title)
+                .font(.title3.bold())
+                .multilineTextAlignment(.center)
+            if let description, !description.isEmpty {
+                Text(description)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 24)
+            }
+            if let actionTitle, let action {
+                Button(actionTitle, action: action)
+                    .buttonStyle(.borderedProminent)
+                    .padding(.top, 4)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 28)
+    }
+}

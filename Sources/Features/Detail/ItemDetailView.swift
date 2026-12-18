@@ -3,7 +3,7 @@ import UIKit
 import EmbyCore
 
 public struct ItemDetailView: View {
-    @Environment(AppState.self) private var appState
+    @EnvironmentObject private var appState: AppState
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     let itemId: String
@@ -44,7 +44,7 @@ public struct ItemDetailView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.top, 120)
             } else if let errorText {
-                ContentUnavailableView("加载失败", systemImage: "exclamationmark.triangle", description: Text(errorText))
+                EmbyEmptyStateView("加载失败", systemImage: "exclamationmark.triangle", description: errorText)
                     .padding(.top, 80)
             }
         }

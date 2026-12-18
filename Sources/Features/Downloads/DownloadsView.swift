@@ -2,17 +2,17 @@ import SwiftUI
 import EmbyCore
 
 public struct DownloadsView: View {
-    @Environment(AppState.self) private var appState
+    @EnvironmentObject private var appState: AppState
 
     public init() {}
 
     public var body: some View {
         List {
             if appState.downloads.records.isEmpty {
-                ContentUnavailableView(
+                EmbyEmptyStateView(
                     "暂无离线缓存",
                     systemImage: "arrow.down.circle",
-                    description: Text("在影片或剧集详情页点击下载按钮，即可离线观看 4K 片源（不占用 iCloud 备份空间）")
+                    description: "在影片或剧集详情页点击下载按钮，即可离线观看 4K 片源（不占用 iCloud 备份空间）"
                 )
                 .listRowBackground(Color.clear)
             } else {

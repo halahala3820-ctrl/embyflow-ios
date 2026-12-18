@@ -2,7 +2,7 @@ import SwiftUI
 import EmbyCore
 
 public struct LibrariesOverviewView: View {
-    @Environment(AppState.self) private var appState
+    @EnvironmentObject private var appState: AppState
     private let columns = [GridItem(.adaptive(minimum: 160), spacing: 14)]
 
     public init() {}
@@ -40,7 +40,7 @@ public struct LibrariesOverviewView: View {
 }
 
 public struct LibraryGridView: View {
-    @Environment(AppState.self) private var appState
+    @EnvironmentObject private var appState: AppState
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     let library: MediaItem
@@ -64,7 +64,7 @@ public struct LibraryGridView: View {
     public var body: some View {
         ScrollView {
             if let errorText, items.isEmpty {
-                ContentUnavailableView("加载失败", systemImage: "exclamationmark.triangle", description: Text(errorText))
+                EmbyEmptyStateView("加载失败", systemImage: "exclamationmark.triangle", description: errorText)
                     .padding(.top, 60)
             } else {
                 LazyVGrid(columns: columns, spacing: 18) {
@@ -145,7 +145,7 @@ public struct LibraryGridView: View {
 }
 
 public struct SearchView: View {
-    @Environment(AppState.self) private var appState
+    @EnvironmentObject private var appState: AppState
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     @State private var query: String = ""
@@ -194,14 +194,15 @@ public struct SearchView: View {
                         }
                     }
 
-                    ContentUnavailableView("搜索影视库", systemImage: "magnifyingglass", description: Text("输入电影、剧集或演员关键词"))
+                    EmbyEmptyStateView("搜索影视库", systemImage: "magnifyingglass", description: "输入电影、剧集或演员关键词")
                         .padding(.top, appState.searchHistory.isEmpty ? 60 : 20)
                 }
                 .padding()
             } else if isSearching && results.isEmpty {
                 ProgressView("搜索中...").padding(.top, 80)
             } else if results.isEmpty {
-                ContentUnavailableView.search(text: query).padding(.top, 80)
+                EmbyEmptyStateView("未找到相关结果", systemImage: "magnifyingglass", description: "没有找到与「\(query)」匹配的影片")
+                    .padding(.top, 80)
             } else {
                 LazyVGrid(columns: columns, spacing: 18) {
                     ForEach(results) { item in
@@ -248,7 +249,7 @@ public struct SearchView: View {
 }
 
 public struct PersonWorksView: View {
-    @Environment(AppState.self) private var appState
+    @EnvironmentObject private var appState: AppState
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     let person: PersonRef
@@ -296,7 +297,7 @@ public struct PersonWorksView: View {
                 if isLoading && items.isEmpty {
                     ProgressView("加载作品列表...").padding(.top, 40)
                 } else if items.isEmpty {
-                    ContentUnavailableView("暂无相关作品", systemImage: "person.crop.circle")
+                    EmbyEmptyStateView("暂无相关作品", systemImage: "person.crop.circle")
                         .padding(.top, 40)
                 } else {
                     LazyVGrid(columns: columns, spacing: 18) {
@@ -333,7 +334,7 @@ public struct PersonWorksView: View {
 }
 
 public struct FavoritesView: View {
-    @Environment(AppState.self) private var appState
+    @EnvironmentObject private var appState: AppState
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     @State private var items: [MediaItem] = []
@@ -348,7 +349,7 @@ public struct FavoritesView: View {
     public var body: some View {
         ScrollView {
             if items.isEmpty && !isLoading {
-                ContentUnavailableView("暂无收藏", systemImage: "heart", description: Text("在影片详情页点击收藏后将展示在这里"))
+                EmbyEmptyStateView("暂无收藏", systemImage: "heart", description: "在影片详情页点击收藏后将展示在这里")
                     .padding(.top, 80)
             } else {
                 LazyVGrid(columns: columns, spacing: 18) {

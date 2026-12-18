@@ -9,7 +9,7 @@ private struct HomeBaseSnapshot: Codable {
 }
 
 public struct HomeView: View {
-    @Environment(AppState.self) private var appState
+    @EnvironmentObject private var appState: AppState
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     @State private var heroItems: [MediaItem] = []
@@ -37,13 +37,13 @@ public struct HomeView: View {
                 }
 
                 if let errorText, heroItems.isEmpty && appState.views.isEmpty {
-                    ContentUnavailableView {
-                        Label("加载失败", systemImage: "wifi.exclamationmark")
-                    } description: {
-                        Text(errorText)
-                    } actions: {
-                        Button("重试") { Task { await refreshHome(forceHero: true) } }
-                            .buttonStyle(.borderedProminent)
+                    EmbyEmptyStateView(
+                        "加载失败",
+                        systemImage: "wifi.exclamationmark",
+                        description: errorText,
+                        actionTitle: "重试"
+                    ) {
+                        Task { await refreshHome(forceHero: true) }
                     }
                     .padding(.vertical, 48)
                 }
@@ -330,7 +330,7 @@ public struct HomeView: View {
 
 /// On-demand lazy row for each Emby library (prevents firing 17 simultaneous requests at launch).
 private struct LazyLibraryRow: View {
-    @Environment(AppState.self) private var appState
+    @EnvironmentObject private var appState: AppState
 
     let view: MediaItem
     let refreshNonce: Int

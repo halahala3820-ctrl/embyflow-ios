@@ -77,10 +77,10 @@ public struct DanmakuOverlayView: View {
             }
             .allowsHitTesting(false)
             .onAppear { prepared = DanmakuProcessor.prepare(comments: comments, style: style) }
-            .onChange(of: comments) { _, newValue in
+            .onChange(of: comments) { newValue in
                 prepared = DanmakuProcessor.prepare(comments: newValue, style: style)
             }
-            .onChange(of: style) { _, newStyle in
+            .onChange(of: style) { newStyle in
                 prepared = DanmakuProcessor.prepare(comments: comments, style: newStyle)
             }
         }

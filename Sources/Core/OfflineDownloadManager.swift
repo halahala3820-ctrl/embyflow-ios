@@ -1,14 +1,13 @@
 import Foundation
-import Observation
+import Combine
 import EmbyCore
 
 /// Manages full-file offline downloads (`Documents/EmbyFlowOffline/`, excluded from iCloud backup)
 /// with pause/resume (`resumeData`), real-time progress, and Origin Token Isolation.
 @MainActor
-@Observable
-public final class OfflineDownloadManager: NSObject {
-    public private(set) var records: [OfflineDownloadRecord] = []
-    public private(set) var totalDiskBytes: UInt64 = 0
+public final class OfflineDownloadManager: NSObject, ObservableObject {
+    @Published public private(set) var records: [OfflineDownloadRecord] = []
+    @Published public private(set) var totalDiskBytes: UInt64 = 0
 
     private let store: OfflineManifestStore
     private let directory: URL
