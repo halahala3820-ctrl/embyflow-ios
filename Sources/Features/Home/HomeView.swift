@@ -1,11 +1,11 @@
 import SwiftUI
+import UIKit
 import EmbyCore
 
-private struct HomeSnapshotPayload: Codable {
+private struct HomeBaseSnapshot: Codable {
     let hero: [MediaItem]
     let views: [MediaItem]
     let resume: [MediaItem]
-    let latestByLibrary: [String: [MediaItem]]
 }
 
 public struct HomeView: View {
@@ -13,15 +13,17 @@ public struct HomeView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     @State private var heroItems: [MediaItem] = []
+    @State private var heroIndex: Int = 0
     @State private var resumeItems: [MediaItem] = []
-    @State private var latestByLibrary: [String: [MediaItem]] = [:]
     @State private var isLoading: Bool = false
     @State private var errorText: String?
+    @State private var refreshNonce: Int = 0
 
     public init() {}
 
     private var baseURL: String { appState.activeServer?.activeBaseURL ?? "" }
-    private var heroHeight: CGFloat { sizeClass == .regular ? 430 : 300 }
+    private var heroHeight: CGFloat { sizeClass == .regular ? 440 : 310 }
+    private var horizontalPadding: CGFloat { sizeClass == .regular ? 24 : 16 }
 
     public var body: some View {
         ScrollView {
@@ -57,6 +59,7 @@ public struct HomeView: View {
                                         baseURL: baseURL,
                                         width: sizeClass == .regular ? 290 : 245
                                     ) {
+                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                         appState.activePlayback = PlaybackRequest(item: item)
                                     }
                                 }
@@ -111,33 +114,14 @@ public struct HomeView: View {
                     }
                 }
 
+                // All 17+ libraries rendered with on-demand lazy loading as the user scrolls
                 ForEach(appState.views) { view in
-                    if let items = latestByLibrary[view.id], !items.isEmpty {
-                        HStack {
-                            Text("最新 · \(view.name)")
-                                .font(.title3.bold())
-                            Spacer()
-                            NavigationLink("全部", destination: LibraryGridView(library: view))
-                                .font(.subheadline)
-                        }
-                        .padding(.horizontal, horizontalPadding)
-
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            LazyHStack(spacing: 14) {
-                                ForEach(items) { item in
-                                    NavigationLink(value: item.id) {
-                                        PosterCard(
-                                            item: item,
-                                            baseURL: baseURL,
-                                            width: sizeClass == .regular ? 156 : 128
-                                        )
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                            .padding(.horizontal, horizontalPadding)
-                        }
-                    }
+                    LazyLibraryRow(
+                        view: view,
+                        refreshNonce: refreshNonce,
+                        horizontalPadding: horizontalPadding,
+                        posterWidth: sizeClass == .regular ? 156 : 126
+                    )
                 }
             }
             .padding(.bottom, 32)
@@ -165,10 +149,16 @@ public struct HomeView: View {
         .task(id: "\(appState.activeServer?.id.uuidString ?? "")-\(appState.activeServer?.activeRouteIndex ?? 0)") {
             await loadWithSWR()
         }
-    }
-
-    private var horizontalPadding: CGFloat {
-        sizeClass == .regular ? 24 : 16
+        .task(id: heroItems.count) {
+            guard heroItems.count > 1 else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 7_000_000_000)
+                guard !Task.isCancelled, !heroItems.isEmpty else { break }
+                withAnimation(.easeInOut(duration: 0.45)) {
+                    heroIndex = (heroIndex + 1) % heroItems.count
+                }
+            }
+        }
     }
 
     private func sectionHeader(_ title: String, count: Int) -> some View {
@@ -181,8 +171,8 @@ public struct HomeView: View {
     }
 
     private var heroCarousel: some View {
-        TabView {
-            ForEach(heroItems) { item in
+        TabView(selection: $heroIndex) {
+            ForEach(Array(heroItems.enumerated()), id: \.element.id) { idx, item in
                 ZStack(alignment: .bottomLeading) {
                     CachedEmbyImage(
                         url: EmbyClient.imageURL(
@@ -197,7 +187,7 @@ public struct HomeView: View {
                     .clipped()
 
                     LinearGradient(
-                        colors: [.clear, .black.opacity(0.25), .black.opacity(0.82)],
+                        colors: [.clear, .black.opacity(0.28), .black.opacity(0.84)],
                         startPoint: .top,
                         endPoint: .bottom
                     )
@@ -227,7 +217,7 @@ public struct HomeView: View {
                                 .font(.footnote)
                                 .foregroundStyle(.white.opacity(0.86))
                                 .lineLimit(sizeClass == .regular ? 3 : 2)
-                                .frame(maxWidth: 620, alignment: .leading)
+                                .frame(maxWidth: 640, alignment: .leading)
                         }
 
                         HStack(spacing: 12) {
@@ -243,6 +233,7 @@ public struct HomeView: View {
 
                             if item.isPlayable {
                                 Button {
+                                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                                     appState.activePlayback = PlaybackRequest(item: item)
                                 } label: {
                                     Label("立即播放", systemImage: "play.fill")
@@ -258,8 +249,9 @@ public struct HomeView: View {
                         .padding(.top, 4)
                     }
                     .padding(horizontalPadding)
-                    .padding(.bottom, 22)
+                    .padding(.bottom, 26)
                 }
+                .tag(idx)
             }
         }
         .tabViewStyle(.page(indexDisplayMode: .automatic))
@@ -268,12 +260,11 @@ public struct HomeView: View {
 
     private func loadWithSWR() async {
         guard let server = appState.activeServer else { return }
-        let snapKey = "home_\(server.id.uuidString)"
-        if let cached = await appState.snapshots.read(HomeSnapshotPayload.self, key: snapKey) {
+        let snapKey = "home_base_\(server.id.uuidString)"
+        if let cached = await appState.snapshots.read(HomeBaseSnapshot.self, key: snapKey) {
             heroItems = cached.hero
             appState.views = cached.views
             resumeItems = cached.resume
-            latestByLibrary = cached.latestByLibrary
         }
         await refreshHome(forceHero: heroItems.isEmpty)
     }
@@ -294,25 +285,13 @@ public struct HomeView: View {
             resumeItems = resumePage.items
             if forceHero || heroItems.isEmpty {
                 heroItems = hero
+                heroIndex = 0
             }
-
-            var latestMap = latestByLibrary
-            await withTaskGroup(of: (String, [MediaItem]?).self) { group in
-                for view in views.prefix(6) {
-                    group.addTask {
-                        let items = try? await appState.client.fetchLatestItems(profile: server, token: token, parentId: view.id)
-                        return (view.id, items)
-                    }
-                }
-                for await (viewId, items) in group {
-                    if let items { latestMap[viewId] = items }
-                }
-            }
-            latestByLibrary = latestMap
+            refreshNonce += 1
 
             await appState.snapshots.write(
-                HomeSnapshotPayload(hero: heroItems, views: views, resume: resumeItems, latestByLibrary: latestMap),
-                key: "home_\(server.id.uuidString)"
+                HomeBaseSnapshot(hero: heroItems, views: views, resume: resumeItems),
+                key: "home_base_\(server.id.uuidString)"
             )
         } catch EmbyError.unauthorized {
             appState.handleUnauthorized()
@@ -336,6 +315,76 @@ public struct HomeView: View {
             appState.showToast("已标记为看过")
         } catch {
             appState.showToast(error.localizedDescription)
+        }
+    }
+}
+
+/// On-demand lazy row for each Emby library (prevents firing 17 simultaneous requests at launch).
+private struct LazyLibraryRow: View {
+    @Environment(AppState.self) private var appState
+
+    let view: MediaItem
+    let refreshNonce: Int
+    let horizontalPadding: CGFloat
+    let posterWidth: CGFloat
+
+    @State private var items: [MediaItem] = []
+    @State private var isLoading: Bool = false
+
+    private var baseURL: String { appState.activeServer?.activeBaseURL ?? "" }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("最新 · \(view.name)")
+                    .font(.title3.bold())
+                Spacer()
+                NavigationLink("全部", destination: LibraryGridView(library: view))
+                    .font(.subheadline)
+            }
+            .padding(.horizontal, horizontalPadding)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: 14) {
+                    if items.isEmpty && isLoading {
+                        ForEach(0..<6, id: \.self) { _ in
+                            VStack(alignment: .leading, spacing: 6) {
+                                RoundedRectangle(cornerRadius: AppTheme.cardRadius, style: .continuous)
+                                    .fill(Color.secondary.opacity(0.14))
+                                    .frame(width: posterWidth, height: posterWidth / AppTheme.posterAspect)
+                                RoundedRectangle(cornerRadius: 4)
+                                    .fill(Color.secondary.opacity(0.12))
+                                    .frame(width: posterWidth * 0.75, height: 12)
+                            }
+                        }
+                    } else {
+                        ForEach(items) { item in
+                            NavigationLink(value: item.id) {
+                                PosterCard(item: item, baseURL: baseURL, width: posterWidth)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .padding(.horizontal, horizontalPadding)
+            }
+        }
+        .task(id: "\(view.id)-\(refreshNonce)") {
+            await loadRow()
+        }
+    }
+
+    private func loadRow() async {
+        guard let server = appState.activeServer, let token = appState.activeToken else { return }
+        let snapKey = "latest_\(server.id.uuidString)_\(view.id)"
+        if items.isEmpty, let cached = await appState.snapshots.read([MediaItem].self, key: snapKey) {
+            items = cached
+        }
+        isLoading = items.isEmpty
+        defer { isLoading = false }
+        if let fresh = try? await appState.client.fetchLatestItems(profile: server, token: token, parentId: view.id, limit: 14) {
+            items = fresh
+            await appState.snapshots.write(fresh, key: snapKey)
         }
     }
 }

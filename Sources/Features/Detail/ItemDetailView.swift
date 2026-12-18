@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import EmbyCore
 
 public struct ItemDetailView: View {
@@ -15,6 +16,7 @@ public struct ItemDetailView: View {
     @State private var selectedSourceId: String?
     @State private var isFavorite: Bool = false
     @State private var isPlayed: Bool = false
+    @State private var expandOverview: Bool = false
     @State private var isLoading: Bool = true
     @State private var errorText: String?
 
@@ -23,15 +25,20 @@ public struct ItemDetailView: View {
     }
 
     private var baseURL: String { appState.activeServer?.activeBaseURL ?? "" }
+    private var horizontalPad: CGFloat { sizeClass == .regular ? 28 : 16 }
 
     public var body: some View {
         ScrollView {
             if let item {
                 VStack(alignment: .leading, spacing: 22) {
-                    backdropHeader(item)
+                    if sizeClass == .regular {
+                        iPadTheaterHeader(item)
+                    } else {
+                        iPhoneCompactHeader(item)
+                    }
                     contentBody(item)
                 }
-                .padding(.bottom, 40)
+                .padding(.bottom, 44)
             } else if isLoading {
                 ProgressView("加载详情...")
                     .frame(maxWidth: .infinity)
@@ -50,8 +57,9 @@ public struct ItemDetailView: View {
         }
     }
 
-    private func backdropHeader(_ item: MediaItem) -> some View {
-        let height: CGFloat = sizeClass == .regular ? 380 : 240
+    // MARK: - iPad Wide Theater Two-Column Header
+
+    private func iPadTheaterHeader(_ item: MediaItem) -> some View {
         let backdropId = item.backdropImageTags?.isEmpty == false ? item.id : (item.parentBackdropItemId ?? item.id)
         let backdropTag = item.backdropImageTags?.first ?? item.parentBackdropImageTags?.first
 
@@ -59,7 +67,70 @@ public struct ItemDetailView: View {
             CachedEmbyImage(
                 url: EmbyClient.imageURL(baseURL: baseURL, itemId: backdropId, type: "Backdrop", tag: backdropTag, maxWidth: 1400)
             )
-            .frame(height: height)
+            .frame(height: 410)
+            .clipped()
+
+            LinearGradient(
+                colors: [.black.opacity(0.20), .black.opacity(0.62), Color(uiColor: .systemBackground)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+
+            HStack(alignment: .bottom, spacing: 24) {
+                CachedEmbyImage(
+                    url: EmbyClient.imageURL(
+                        baseURL: baseURL,
+                        itemId: item.id,
+                        type: "Primary",
+                        tag: item.imageTags?["Primary"],
+                        maxWidth: 420
+                    )
+                )
+                .frame(width: 176, height: 264)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .shadow(color: .black.opacity(0.45), radius: 14, y: 6)
+
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(item.name)
+                        .font(.largeTitle.bold())
+                        .lineLimit(2)
+
+                    if let orig = item.originalTitle, !orig.isEmpty, orig != item.name {
+                        Text(orig)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    metadataBadgesRow(item)
+
+                    if let overview = item.overview, !overview.isEmpty {
+                        Text(overview)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(4)
+                            .frame(maxWidth: 680, alignment: .leading)
+                    }
+
+                    actionButtonsRow(item, fullWidthPlay: false)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, horizontalPad)
+            .padding(.bottom, 16)
+        }
+    }
+
+    // MARK: - iPhone Compact Header
+
+    private func iPhoneCompactHeader(_ item: MediaItem) -> some View {
+        let backdropId = item.backdropImageTags?.isEmpty == false ? item.id : (item.parentBackdropItemId ?? item.id)
+        let backdropTag = item.backdropImageTags?.first ?? item.parentBackdropImageTags?.first
+
+        return ZStack(alignment: .bottomLeading) {
+            CachedEmbyImage(
+                url: EmbyClient.imageURL(baseURL: baseURL, itemId: backdropId, type: "Backdrop", tag: backdropTag, maxWidth: 1400)
+            )
+            .frame(height: 250)
             .clipped()
 
             LinearGradient(
@@ -70,64 +141,74 @@ public struct ItemDetailView: View {
 
             VStack(alignment: .leading, spacing: 8) {
                 Text(item.name)
-                    .font(sizeClass == .regular ? .largeTitle.bold() : .title2.bold())
-                HStack(spacing: 8) {
-                    if let year = item.productionYear {
-                        MediaBadgePill(String(year), highlighted: true)
-                    }
-                    if let rating = item.communityRating, rating > 0 {
-                        MediaBadgePill("★ \(String(format: "%.1f", rating))")
-                    }
-                    if item.runtimeSeconds > 0 {
-                        MediaBadgePill(EmbyFormatter.clock(seconds: item.runtimeSeconds))
-                    }
-                    if let rating = item.officialRating, !rating.isEmpty {
-                        MediaBadgePill(rating)
-                    }
-                }
+                    .font(.title2.bold())
+                metadataBadgesRow(item)
             }
-            .padding(.horizontal, sizeClass == .regular ? 28 : 16)
+            .padding(.horizontal, horizontalPad)
             .padding(.bottom, 12)
+        }
+    }
+
+    private func metadataBadgesRow(_ item: MediaItem) -> some View {
+        HStack(spacing: 8) {
+            if let year = item.productionYear {
+                MediaBadgePill(String(year), highlighted: true)
+            }
+            if let rating = item.communityRating, rating > 0 {
+                MediaBadgePill("★ \(String(format: "%.1f", rating))")
+            }
+            if item.runtimeSeconds > 0 {
+                MediaBadgePill(EmbyFormatter.clock(seconds: item.runtimeSeconds))
+            }
+            if let rating = item.officialRating, !rating.isEmpty {
+                MediaBadgePill(rating)
+            }
+        }
+    }
+
+    private func actionButtonsRow(_ item: MediaItem, fullWidthPlay: Bool) -> some View {
+        HStack(spacing: 12) {
+            Button {
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                triggerPrimaryPlay(item)
+            } label: {
+                Label(playButtonTitle(for: item), systemImage: "play.fill")
+                    .font(.headline)
+                    .frame(maxWidth: fullWidthPlay ? .infinity : 220)
+                    .padding(.vertical, 12)
+            }
+            .buttonStyle(.borderedProminent)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                Task { await toggleFavorite(item) }
+            } label: {
+                Image(systemName: isFavorite ? "heart.fill" : "heart")
+                    .foregroundStyle(isFavorite ? .red : .primary)
+                    .padding(12)
+                    .background(Color.secondary.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                Task { await togglePlayed(item) }
+            } label: {
+                Image(systemName: isPlayed ? "checkmark.circle.fill" : "checkmark.circle")
+                    .foregroundStyle(isPlayed ? .green : .primary)
+                    .padding(12)
+                    .background(Color.secondary.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
+            }
+            .buttonStyle(.plain)
         }
     }
 
     @ViewBuilder
     private func contentBody(_ item: MediaItem) -> some View {
-        let pad: CGFloat = sizeClass == .regular ? 28 : 16
-
         VStack(alignment: .leading, spacing: 20) {
-            // Action bar
-            HStack(spacing: 12) {
-                Button {
-                    triggerPrimaryPlay(item)
-                } label: {
-                    Label(playButtonTitle(for: item), systemImage: "play.fill")
-                        .font(.headline)
-                        .frame(maxWidth: sizeClass == .regular ? 240 : .infinity)
-                        .padding(.vertical, 12)
-                }
-                .buttonStyle(.borderedProminent)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-
-                Button {
-                    Task { await toggleFavorite(item) }
-                } label: {
-                    Image(systemName: isFavorite ? "heart.fill" : "heart")
-                        .foregroundStyle(isFavorite ? .red : .primary)
-                        .padding(12)
-                        .background(Color.secondary.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
-                }
-                .buttonStyle(.plain)
-
-                Button {
-                    Task { await togglePlayed(item) }
-                } label: {
-                    Image(systemName: isPlayed ? "checkmark.circle.fill" : "checkmark.circle")
-                        .foregroundStyle(isPlayed ? .green : .primary)
-                        .padding(12)
-                        .background(Color.secondary.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
-                }
-                .buttonStyle(.plain)
+            if sizeClass != .regular {
+                actionButtonsRow(item, fullWidthPlay: true)
             }
 
             // Multi-version selector & media specs (4K / DV / HDR10 / Atmos / Bitrate)
@@ -162,12 +243,38 @@ public struct ItemDetailView: View {
                 }
             }
 
-            // Overview
-            if let overview = item.overview, !overview.isEmpty {
-                Text(overview)
-                    .font(.body)
-                    .foregroundStyle(.secondary)
-                    .lineSpacing(4)
+            // Genres chips
+            if let genres = item.genres, !genres.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(genres, id: \.self) { genre in
+                            Text(genre)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(Color.secondary.opacity(0.10), in: Capsule())
+                        }
+                    }
+                }
+            }
+
+            // Expandable overview on iPhone
+            if sizeClass != .regular, let overview = item.overview, !overview.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(overview)
+                        .font(.body)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(expandOverview ? nil : 4)
+                        .lineSpacing(4)
+
+                    if overview.count > 110 {
+                        Button(expandOverview ? "收起简介" : "展开全文") {
+                            withAnimation(.easeInOut(duration: 0.2)) { expandOverview.toggle() }
+                        }
+                        .font(.caption.weight(.medium))
+                    }
+                }
             }
 
             // Seasons & Episodes (for Series)
@@ -194,6 +301,7 @@ public struct ItemDetailView: View {
                     LazyVGrid(columns: gridCols, spacing: 12) {
                         ForEach(Array(episodes.enumerated()), id: \.element.id) { idx, ep in
                             Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                 appState.activePlayback = PlaybackRequest(
                                     item: ep,
                                     queue: episodes,
@@ -201,15 +309,30 @@ public struct ItemDetailView: View {
                                 )
                             } label: {
                                 HStack(spacing: 12) {
-                                    CachedEmbyImage(
-                                        url: EmbyClient.imageURL(
-                                            baseURL: baseURL,
-                                            itemId: ep.id,
-                                            type: "Primary",
-                                            tag: ep.imageTags?["Primary"],
-                                            maxWidth: 420
+                                    ZStack(alignment: .bottom) {
+                                        CachedEmbyImage(
+                                            url: EmbyClient.imageURL(
+                                                baseURL: baseURL,
+                                                itemId: ep.id,
+                                                type: "Primary",
+                                                tag: ep.imageTags?["Primary"],
+                                                maxWidth: 420
+                                            )
                                         )
-                                    )
+                                        .frame(width: 128, height: 72)
+
+                                        if let pct = ep.userData?.playedPercentage, pct > 0 {
+                                            GeometryReader { g in
+                                                ZStack(alignment: .leading) {
+                                                    Rectangle().fill(.black.opacity(0.35))
+                                                    Rectangle()
+                                                        .fill(AppTheme.accent)
+                                                        .frame(width: g.size.width * min(1, max(0, pct / 100.0)))
+                                                }
+                                            }
+                                            .frame(height: 3)
+                                        }
+                                    }
                                     .frame(width: 128, height: 72)
                                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 
@@ -232,7 +355,11 @@ public struct ItemDetailView: View {
                                                     .font(.caption2)
                                                     .foregroundStyle(.secondary)
                                             }
-                                            if let pct = ep.userData?.playedPercentage, pct > 0, pct < 95 {
+                                            if ep.userData?.played == true {
+                                                Text("已看完")
+                                                    .font(.caption2)
+                                                    .foregroundStyle(.green)
+                                            } else if let pct = ep.userData?.playedPercentage, pct > 0 {
                                                 Text("已看 \(Int(pct))%")
                                                     .font(.caption2)
                                                     .foregroundStyle(AppTheme.accent)
@@ -250,37 +377,41 @@ public struct ItemDetailView: View {
                 }
             }
 
-            // Cast & Crew
+            // Cast & Crew (tappable -> PersonWorksView)
             if let people = item.people, !people.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("演职人员").font(.title3.bold())
                     ScrollView(.horizontal, showsIndicators: false) {
                         LazyHStack(spacing: 14) {
-                            ForEach(people.prefix(16)) { person in
-                                VStack(spacing: 6) {
-                                    CachedEmbyImage(
-                                        url: EmbyClient.imageURL(
-                                            baseURL: baseURL,
-                                            itemId: person.id,
-                                            type: "Primary",
-                                            tag: person.primaryImageTag,
-                                            maxWidth: 240
+                            ForEach(people.prefix(18)) { person in
+                                NavigationLink(destination: PersonWorksView(person: person)) {
+                                    VStack(spacing: 6) {
+                                        CachedEmbyImage(
+                                            url: EmbyClient.imageURL(
+                                                baseURL: baseURL,
+                                                itemId: person.id,
+                                                type: "Primary",
+                                                tag: person.primaryImageTag,
+                                                maxWidth: 200
+                                            )
                                         )
-                                    )
-                                    .frame(width: 72, height: 72)
-                                    .clipShape(Circle())
+                                        .frame(width: 74, height: 74)
+                                        .clipShape(Circle())
 
-                                    Text(person.name)
-                                        .font(.caption.weight(.medium))
-                                        .lineLimit(1)
-                                    if let role = person.role, !role.isEmpty {
-                                        Text(role)
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
+                                        Text(person.name)
+                                            .font(.caption.weight(.medium))
+                                            .foregroundStyle(.primary)
                                             .lineLimit(1)
+                                        if let role = person.role, !role.isEmpty {
+                                            Text(role)
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                        }
                                     }
+                                    .frame(width: 82)
                                 }
-                                .frame(width: 82)
+                                .buttonStyle(.plain)
                             }
                         }
                     }
@@ -304,7 +435,7 @@ public struct ItemDetailView: View {
                 }
             }
         }
-        .padding(.horizontal, pad)
+        .padding(.horizontal, horizontalPad)
     }
 
     private func playButtonTitle(for item: MediaItem) -> String {

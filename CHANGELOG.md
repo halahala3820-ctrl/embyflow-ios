@@ -26,3 +26,9 @@ All notable changes to **EmbyFlow** (iPhone & iPad Emby Client) will be document
 - Integrated open-source LGPL `MPVKit 1.1.1` (`Libmpv` + `FFmpeg` + `MoltenVK` + `Libplacebo` + `Libdovi` Dolby Vision + `Libass` + VideoToolbox HDR hardware decode) with official `MPVMetalLayer` EDR/1x1 workarounds and iOS background GPU crash protection.
 - Added `EmbyCore` `PlaybackRouter`, `TrackPreferenceMatcher` (cross-episode language alias matching & mpv `aid`/`sid` mapping), and `ChapterNavigator` (IntroSkipper & named OP skip detection) with full unit tests.
 - Upgraded `PlayerScreenView` with dual-engine auto-routing (MKV/HDR -> MPVKit, native MP4 -> AVPlayer), intro skip pill + auto-skip, external/internal subtitle & audio switching, aspect fill/fit toggle, EOF auto-next, and live telemetry.
+
+### P5: iPhone & iPad SenPlayer-Grade UX & Performance Polish
+- Rebuilt `EmbyImageLoader` with `ImageIO` (`CGImageSourceCreateThumbnailAtIndex`) downsampling and compressed disk thumbnails (~30 KB vs 1 MB unscaled originals from `v1.uhdnow.com`) with 80 MB RAM cost budget & 300 MB LRU disk cap.
+- Upgraded `HomeView` to render all 17+ libraries via on-demand `LazyLibraryRow` with per-library SWR snapshots and 7s auto-advancing Hero carousel.
+- Upgraded `ItemDetailView` with iPad wide two-column theater header, expandable iPhone plot summary, and tappable cast -> `PersonWorksView` drill-down.
+- Added persistent search history chips (`SearchHistoryManager`) and upgraded player gestures with real hardware volume (`MPVolumeView`), 3-zone double-tap (-10s / play-pause / +10s), pinch-to-zoom aspect toggle, haptics, and 4s auto-hide controls.

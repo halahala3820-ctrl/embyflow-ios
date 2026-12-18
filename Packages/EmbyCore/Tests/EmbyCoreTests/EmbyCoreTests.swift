@@ -274,4 +274,37 @@ final class EmbyCoreTests: XCTestCase {
         XCTAssertEqual(fallback.count, 1)
         XCTAssertEqual(fallback[0].text, "真香")
     }
+
+    // MARK: - 6. Search History & Image Downsampling Policy
+
+    func testSearchHistoryDeduplicatesAndCapsAt12() {
+        var list: [String] = []
+        for i in 1...15 {
+            list = SearchHistoryManager.record("Film \(i)", into: list)
+        }
+        XCTAssertEqual(list.count, 12)
+        XCTAssertEqual(list.first, "Film 15")
+
+        // Re-searching an older item moves it to front without duplication
+        list = SearchHistoryManager.record("film 10", into: list)
+        XCTAssertEqual(list.count, 12)
+        XCTAssertEqual(list.first, "film 10")
+        XCTAssertEqual(list.filter { $0.lowercased() == "film 10" }.count, 1)
+    }
+
+    func testImageSizeTierInferenceAndDeterministicCacheKey() {
+        let posterURL = URL(string: "https://v1.uhdnow.com/emby/Items/1/Images/Primary?maxWidth=420&quality=88")!
+        let backdropURL = URL(string: "https://v1.uhdnow.com/emby/Items/1/Images/Backdrop?maxWidth=1400&quality=88")!
+        let avatarURL = URL(string: "https://v1.uhdnow.com/emby/Items/2/Images/Primary?maxWidth=200")!
+
+        XCTAssertEqual(ImageSizeTier.infer(from: posterURL), .poster)
+        XCTAssertEqual(ImageSizeTier.infer(from: backdropURL), .backdrop)
+        XCTAssertEqual(ImageSizeTier.infer(from: avatarURL), .avatar)
+
+        let k1 = ImageSizeTier.cacheFilename(for: posterURL, tier: .poster)
+        let k2 = ImageSizeTier.cacheFilename(for: posterURL, tier: .poster)
+        let k3 = ImageSizeTier.cacheFilename(for: backdropURL, tier: .backdrop)
+        XCTAssertEqual(k1, k2)
+        XCTAssertNotEqual(k1, k3)
+    }
 }

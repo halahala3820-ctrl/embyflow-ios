@@ -87,7 +87,7 @@ public struct LibraryGridView: View {
                 }
             }
         }
-        .navigationTitle(library.name)
+        .navigationTitle(totalCount > 0 ? "\(library.name) (\(totalCount))" : library.name)
         .navigationDestination(for: String.self) { itemId in
             ItemDetailView(itemId: itemId)
         }
@@ -161,8 +161,43 @@ public struct SearchView: View {
     public var body: some View {
         ScrollView {
             if query.trimmingCharacters(in: .whitespaces).isEmpty {
-                ContentUnavailableView("搜索影视库", systemImage: "magnifyingglass", description: Text("输入电影、剧集或演员关键词"))
-                    .padding(.top, 80)
+                VStack(alignment: .leading, spacing: 18) {
+                    if !appState.searchHistory.isEmpty {
+                        HStack {
+                            Text("最近搜索").font(.headline)
+                            Spacer()
+                            Button("清空") { appState.clearSearchHistory() }
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 10)], alignment: .leading, spacing: 10) {
+                            ForEach(appState.searchHistory, id: \.self) { term in
+                                Button {
+                                    query = term
+                                } label: {
+                                    Text(term)
+                                        .font(.subheadline)
+                                        .lineLimit(1)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 7)
+                                        .frame(maxWidth: .infinity)
+                                        .background(Color.secondary.opacity(0.12), in: Capsule())
+                                        .foregroundStyle(.primary)
+                                }
+                                .buttonStyle(.plain)
+                                .contextMenu {
+                                    Button("删除此记录", role: .destructive) {
+                                        appState.removeSearchHistory(term)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    ContentUnavailableView("搜索影视库", systemImage: "magnifyingglass", description: Text("输入电影、剧集或演员关键词"))
+                        .padding(.top, appState.searchHistory.isEmpty ? 60 : 20)
+                }
+                .padding()
             } else if isSearching && results.isEmpty {
                 ProgressView("搜索中...").padding(.top, 80)
             } else if results.isEmpty {
@@ -181,12 +216,15 @@ public struct SearchView: View {
         }
         .navigationTitle("搜索")
         .searchable(text: $query, prompt: "搜索电影、剧集、单集...")
+        .onSubmit(of: .search) {
+            appState.recordSearch(query)
+        }
         .navigationDestination(for: String.self) { itemId in
             ItemDetailView(itemId: itemId)
         }
         .task(id: query) {
             let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard trimmed.count >= 1 else {
+            guard !trimmed.isEmpty else {
                 results = []
                 return
             }
@@ -202,6 +240,94 @@ public struct SearchView: View {
         defer { isSearching = false }
         if let page = try? await appState.client.searchItems(profile: server, token: token, queryTerm: term) {
             results = page.items
+            if !page.items.isEmpty {
+                appState.recordSearch(term)
+            }
+        }
+    }
+}
+
+public struct PersonWorksView: View {
+    @Environment(AppState.self) private var appState
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    let person: PersonRef
+    @State private var items: [MediaItem] = []
+    @State private var isLoading: Bool = true
+
+    public init(person: PersonRef) {
+        self.person = person
+    }
+
+    private var baseURL: String { appState.activeServer?.activeBaseURL ?? "" }
+    private var columns: [GridItem] {
+        [GridItem(.adaptive(minimum: sizeClass == .regular ? 148 : 108), spacing: 14)]
+    }
+
+    public var body: some View {
+        ScrollView {
+            VStack(spacing: 20) {
+                HStack(spacing: 16) {
+                    CachedEmbyImage(
+                        url: EmbyClient.imageURL(
+                            baseURL: baseURL,
+                            itemId: person.id,
+                            type: "Primary",
+                            tag: person.primaryImageTag,
+                            maxWidth: 240
+                        )
+                    )
+                    .frame(width: 84, height: 84)
+                    .clipShape(Circle())
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(person.name).font(.title2.bold())
+                        if let type = person.type, !type.isEmpty {
+                            Text(type).font(.subheadline).foregroundStyle(.secondary)
+                        }
+                        if !items.isEmpty {
+                            Text("站内共收录 \(items.count) 部作品").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                }
+                .padding(.horizontal)
+
+                if isLoading && items.isEmpty {
+                    ProgressView("加载作品列表...").padding(.top, 40)
+                } else if items.isEmpty {
+                    ContentUnavailableView("暂无相关作品", systemImage: "person.crop.circle")
+                        .padding(.top, 40)
+                } else {
+                    LazyVGrid(columns: columns, spacing: 18) {
+                        ForEach(items) { item in
+                            NavigationLink(value: item.id) {
+                                PosterCard(item: item, baseURL: baseURL, width: nil)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal)
+                }
+            }
+            .padding(.vertical)
+        }
+        .navigationTitle(person.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(for: String.self) { itemId in
+            ItemDetailView(itemId: itemId)
+        }
+        .task(id: person.id) {
+            await loadWorks()
+        }
+    }
+
+    private func loadWorks() async {
+        guard let server = appState.activeServer, let token = appState.activeToken else { return }
+        isLoading = true
+        defer { isLoading = false }
+        if let list = try? await appState.client.fetchPersonItems(profile: server, token: token, personId: person.id) {
+            items = list
         }
     }
 }

@@ -260,6 +260,25 @@ public actor EmbyClient {
         return page.items
     }
 
+    public func fetchPersonItems(profile: ServerProfile, token: String, personId: String, limit: Int = 60) async throws -> [MediaItem] {
+        let page: ItemsPage = try await request(
+            profile: profile,
+            token: token,
+            method: "GET",
+            path: "/Users/\(profile.userId)/Items",
+            query: [
+                ("Recursive", "true"),
+                ("PersonIds", personId),
+                ("IncludeItemTypes", "Movie,Series"),
+                ("SortBy", "PremiereDate,SortName"),
+                ("SortOrder", "Descending"),
+                ("Limit", "\(limit)"),
+                ("Fields", Self.listFields)
+            ]
+        )
+        return page.items
+    }
+
     // MARK: - Playback & Progress Reporting (Standard Emby Sessions API)
 
     public func fetchPlaybackInfo(profile: ServerProfile, token: String, itemId: String) async throws -> PlaybackInfoResponse {

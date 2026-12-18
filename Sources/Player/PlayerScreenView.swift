@@ -1,4 +1,6 @@
 import SwiftUI
+import UIKit
+import AVFoundation
 import MediaPlayer
 import EmbyCore
 
@@ -39,6 +41,8 @@ public struct PlayerScreenView: View {
 
     @State private var gestureHint: String?
     @State private var seekDragStart: Double?
+    @State private var volumeAdjuster = SystemVolumeAdjuster()
+    @State private var autoHideTask: Task<Void, Never>?
     @State private var reportTask: Task<Void, Never>?
     @State private var telemetryTask: Task<Void, Never>?
 
@@ -66,6 +70,11 @@ public struct PlayerScreenView: View {
     public var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
+
+            // Hidden MPVolumeView bridge for true iOS hardware volume gesture control
+            HiddenSystemVolumeBridge(adjuster: volumeAdjuster)
+                .frame(width: 1, height: 1)
+                .opacity(0.01)
 
             DualEngineSurfaceView(controller: controller)
                 .ignoresSafeArea()
@@ -189,25 +198,40 @@ public struct PlayerScreenView: View {
         }
     }
 
-    // MARK: - Gesture Layer
+    // MARK: - Gesture Layer (3-zone double-tap, real volume/brightness, seek, 2x hold, pinch aspect)
 
     private var gestureCaptureLayer: some View {
         GeometryReader { geo in
             Color.clear
                 .contentShape(Rectangle())
-                .onTapGesture(count: 2) {
-                    guard !isLocked else { return }
-                    togglePlayPause()
-                }
+                .gesture(
+                    SpatialTapGesture(count: 2)
+                        .onEnded { value in
+                            guard !isLocked else { return }
+                            let ratio = value.location.x / max(1, geo.size.width)
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            if ratio < 0.30 {
+                                seek(by: -10)
+                                showTransientHint("快退 10 秒")
+                            } else if ratio > 0.70 {
+                                seek(by: 10)
+                                showTransientHint("快进 10 秒")
+                            } else {
+                                togglePlayPause()
+                            }
+                        }
+                )
                 .onTapGesture(count: 1) {
                     withAnimation(.easeInOut(duration: 0.2)) {
                         showControls.toggle()
                     }
+                    if showControls { scheduleAutoHideControls() }
                 }
                 .onLongPressGesture(minimumDuration: 0.4, pressing: { pressing in
                     guard !isLocked else { return }
                     if pressing {
                         isBoostSpeed = true
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                         controller.setRate(2.0, temporary: true)
                         gestureHint = "2.0x 倍速播放中"
                     } else if isBoostSpeed {
@@ -216,6 +240,23 @@ public struct PlayerScreenView: View {
                         gestureHint = nil
                     }
                 }, perform: {})
+                .gesture(
+                    MagnifyGesture()
+                        .onEnded { value in
+                            guard !isLocked else { return }
+                            let wantFill = value.magnification > 1.08
+                            let wantFit = value.magnification < 0.92
+                            if wantFill && !controller.isAspectFill {
+                                controller.setAspectFill(true)
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                showTransientHint("画面：铺满全屏")
+                            } else if wantFit && controller.isAspectFill {
+                                controller.setAspectFill(false)
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                showTransientHint("画面：原始比例")
+                            }
+                        }
+                )
                 .gesture(
                     DragGesture(minimumDistance: 16)
                         .onChanged { value in
@@ -229,13 +270,14 @@ public struct PlayerScreenView: View {
                                 let sign = delta >= 0 ? "+" : ""
                                 gestureHint = "\(EmbyFormatter.clock(seconds: target)) (\(sign)\(Int(delta))s)"
                             } else {
+                                let step = Float(-dy / max(1, geo.size.height) * 0.04)
                                 if value.startLocation.x < geo.size.width / 2 {
-                                    let delta = -dy / geo.size.height * 0.04
-                                    let next = max(0.05, min(1.0, UIScreen.main.brightness + delta))
+                                    let next = max(0.05, min(1.0, UIScreen.main.brightness + CGFloat(step)))
                                     UIScreen.main.brightness = next
                                     gestureHint = "亮度 \(Int(next * 100))%"
                                 } else {
-                                    gestureHint = dy < 0 ? "音量增大（支持侧键微调）" : "音量减小（支持侧键微调）"
+                                    let pct = volumeAdjuster.adjust(by: step)
+                                    gestureHint = "音量 \(pct)%"
                                 }
                             }
                         }
@@ -248,6 +290,27 @@ public struct PlayerScreenView: View {
                             gestureHint = nil
                         }
                 )
+        }
+    }
+
+    private func showTransientHint(_ text: String) {
+        gestureHint = text
+        Task {
+            try? await Task.sleep(nanoseconds: 900_000_000)
+            if gestureHint == text { gestureHint = nil }
+        }
+    }
+
+    private func scheduleAutoHideControls() {
+        autoHideTask?.cancel()
+        autoHideTask = Task {
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard !Task.isCancelled else { return }
+            if controller.isPlaying && !showSidePanel {
+                withAnimation(.easeOut(duration: 0.25)) {
+                    showControls = false
+                }
+            }
         }
     }
 
@@ -657,6 +720,7 @@ public struct PlayerScreenView: View {
                 positionSeconds: controller.currentTime
             )
             startBackgroundLoops()
+            scheduleAutoHideControls()
             await loadDanmakuIfConfigured(for: item)
         } catch {
             errorMessage = error.localizedDescription
@@ -823,10 +887,43 @@ public struct PlayerScreenView: View {
     }
 
     private func cleanupPlayback() {
+        autoHideTask?.cancel()
         reportTask?.cancel()
         telemetryTask?.cancel()
         controller.shutdown()
         Task { await reportStop() }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     }
+}
+
+/// Bridges Apple's MPVolumeView UISlider so right-side vertical drag gestures control real hardware volume.
+@MainActor
+private final class SystemVolumeAdjuster {
+    weak var slider: UISlider?
+
+    func adjust(by delta: Float) -> Int {
+        guard let slider else {
+            return Int(AVAudioSession.sharedInstance().outputVolume * 100)
+        }
+        let next = max(0.0, min(1.0, slider.value + delta))
+        slider.setValue(next, animated: false)
+        slider.sendActions(for: .touchUpInside)
+        return Int(round(next * 100))
+    }
+}
+
+private struct HiddenSystemVolumeBridge: UIViewRepresentable {
+    let adjuster: SystemVolumeAdjuster
+
+    func makeUIView(context: Context) -> MPVolumeView {
+        let view = MPVolumeView(frame: .zero)
+        DispatchQueue.main.async {
+            if let slider = view.subviews.first(where: { $0 is UISlider }) as? UISlider {
+                adjuster.slider = slider
+            }
+        }
+        return view
+    }
+
+    func updateUIView(_ uiView: MPVolumeView, context: Context) {}
 }

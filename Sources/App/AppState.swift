@@ -38,6 +38,7 @@ public final class AppState {
     public var preferredAudioLanguage: String?
     public var preferredSubtitleLanguage: String?
     public var subtitlesDisabled: Bool = false
+    public var searchHistory: [String] = []
 
     public var activePlayback: PlaybackRequest?
     public var showLoginSheet: Bool = false
@@ -175,6 +176,21 @@ public final class AppState {
         }
     }
 
+    public func recordSearch(_ term: String) {
+        searchHistory = SearchHistoryManager.record(term, into: searchHistory)
+        persistState()
+    }
+
+    public func removeSearchHistory(_ term: String) {
+        searchHistory = SearchHistoryManager.remove(term, from: searchHistory)
+        persistState()
+    }
+
+    public func clearSearchHistory() {
+        searchHistory = []
+        persistState()
+    }
+
     public func persistState() {
         struct Persisted: Codable {
             let servers: [ServerProfile]
@@ -189,6 +205,7 @@ public final class AppState {
             let preferredAudioLanguage: String?
             let preferredSubtitleLanguage: String?
             let subtitlesDisabled: Bool?
+            let searchHistory: [String]?
         }
 
         let model = Persisted(
@@ -203,7 +220,8 @@ public final class AppState {
             danmakuSeasonPicks: danmakuSeasonPicks,
             preferredAudioLanguage: preferredAudioLanguage,
             preferredSubtitleLanguage: preferredSubtitleLanguage,
-            subtitlesDisabled: subtitlesDisabled
+            subtitlesDisabled: subtitlesDisabled,
+            searchHistory: searchHistory
         )
         if let data = try? JSONEncoder().encode(model) {
             UserDefaults.standard.set(data, forKey: defaultsKey)
@@ -227,6 +245,7 @@ public final class AppState {
             let preferredAudioLanguage: String?
             let preferredSubtitleLanguage: String?
             let subtitlesDisabled: Bool?
+            let searchHistory: [String]?
         }
 
         guard let data = UserDefaults.standard.data(forKey: defaultsKey),
@@ -245,5 +264,6 @@ public final class AppState {
         self.preferredAudioLanguage = model.preferredAudioLanguage
         self.preferredSubtitleLanguage = model.preferredSubtitleLanguage
         self.subtitlesDisabled = model.subtitlesDisabled ?? false
+        self.searchHistory = model.searchHistory ?? []
     }
 }
