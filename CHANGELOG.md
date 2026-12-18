@@ -13,3 +13,11 @@ All notable changes to **EmbyFlow** (iPhone & iPad Emby Client) will be document
 - Extracted injectable `HTTPTransport` protocol for deterministic offline retry & Cloudflare 520–524 unit testing.
 - Added `MediaSource.requiresEnhancedPlayer` router helper for MKV / EAC3 / ASS / PGS detection.
 - Added `.editorconfig`, `.swiftlint.yml`, `VERSION`, split CI (`ci.yml` fast Swift 6 core gate + `ios.yml` macOS IPA build), and `tools/check-all.mjs` local Windows pre-push quality gate.
+
+### P2: Private Repository & First Verified Cloud macOS Build
+- Created private repo `embyflow-ios`, passed `ci.yml` and `ios.yml` (`macos-15`) on first run, produced verified 887 KB `EmbyFlow-unsigned.ipa`.
+
+### P3: `StreamCacheEngine` Extraction, Hedging, Prefetch & Live 4K Stress Verification
+- Extracted pure-Swift `StreamCacheEngine` into `EmbyCore` with RFC 7233 `HTTPRangeSpec`, single round-trip block fetch (eliminated duplicate block downloads), single-flight 10x concurrency deduplication, true hedged-request recovery, 302 Origin Token Isolation with expired CDN auto re-resolution, background ahead prefetch, and LRU disk eviction.
+- Refactored `LocalStreamProxy` into a thin `Network.framework` loopback adapter over `StreamCacheEngine`.
+- Verified 20/20 offline Swift 6 unit/stress tests + live `v1-vod2.uhdnow.com` 11.66 GB 4K MKV benchmark (`2407ms` cold -> `1ms` cached, valid EBML header & tail Cues block).
