@@ -179,6 +179,7 @@ public struct ItemDetailView: View {
             }
             .buttonStyle(.borderedProminent)
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .accessibilityIdentifier("detail_play_button")
 
             Button {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -502,6 +503,14 @@ public struct ItemDetailView: View {
     }
 
     private func loadDetail() async {
+        if appState.isDemoMode {
+            item = DemoFixtures.heroItems.first
+            selectedSourceId = item?.mediaSources?.first?.id
+            isFavorite = true
+            similarItems = DemoFixtures.latestItems
+            isLoading = false
+            return
+        }
         guard let server = appState.activeServer, let token = appState.activeToken else { return }
         isLoading = true
         errorText = nil

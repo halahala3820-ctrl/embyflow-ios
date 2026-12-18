@@ -74,7 +74,7 @@ jobs:
         if: ${{ github.event.inputs.capture_screenshots != 'false' }}
         working-directory: ${{ steps.root.outputs.dir }}
         run: |
-          mkdir -p build/screenshots
+          mkdir -p build/screenshots/png
           IPHONE_ID=$(xcrun simctl list devices available | grep -m 1 "iPhone 16" | sed -E 's/.*\(([A-F0-9-]+)\).*/\1/')
           IPAD_ID=$(xcrun simctl list devices available | grep -m 1 "iPad Pro" | sed -E 's/.*\(([A-F0-9-]+)\).*/\1/')
           if [ -n "$IPHONE_ID" ]; then
@@ -82,15 +82,20 @@ jobs:
               -project EmbyFlow.xcodeproj \
               -scheme EmbyFlow \
               -destination "id=$IPHONE_ID" \
-              -resultBundlePath build/screenshots/iPhone.xcresult || true
+              -resultBundlePath build/screenshots/iPhone.xcresult
+            mkdir -p build/screenshots/png/iPhone
+            xcrun xcresulttool export attachments --path build/screenshots/iPhone.xcresult --output-path build/screenshots/png/iPhone || true
           fi
           if [ -n "$IPAD_ID" ]; then
             xcodebuild test \
               -project EmbyFlow.xcodeproj \
               -scheme EmbyFlow \
               -destination "id=$IPAD_ID" \
-              -resultBundlePath build/screenshots/iPad.xcresult || true
+              -resultBundlePath build/screenshots/iPad.xcresult
+            mkdir -p build/screenshots/png/iPad
+            xcrun xcresulttool export attachments --path build/screenshots/iPad.xcresult --output-path build/screenshots/png/iPad || true
           fi
+          find build/screenshots/png -type f -ls
 
       - name: Upload unsigned IPA artifact
         uses: actions/upload-artifact@v4
@@ -99,11 +104,11 @@ jobs:
           path: ${{ steps.root.outputs.dir }}/build/EmbyFlow-unsigned.ipa
           retention-days: 14
 
-      - name: Upload Simulator Screenshots (.xcresult)
+      - name: Upload Exported iPhone & iPad PNG Screenshots
         if: ${{ github.event.inputs.capture_screenshots != 'false' }}
         uses: actions/upload-artifact@v4
         with:
-          name: EmbyFlow-simulator-results
-          path: ${{ steps.root.outputs.dir }}/build/screenshots/
+          name: EmbyFlow-screenshots-png
+          path: ${{ steps.root.outputs.dir }}/build/screenshots/png/
           if-no-files-found: ignore
-          retention-days: 7
+          retention-days: 14

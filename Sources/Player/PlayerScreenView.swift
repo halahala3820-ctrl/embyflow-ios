@@ -363,6 +363,15 @@ public struct PlayerScreenView: View {
 
                 Spacer()
 
+                if UIDevice.current.userInterfaceIdiom == .phone {
+                    Button { togglePhoneOrientation() } label: {
+                        Image(systemName: "rotate.right")
+                            .foregroundStyle(.white)
+                            .padding(10)
+                            .background(.ultraThinMaterial, in: Circle())
+                    }
+                }
+
                 Button {
                     controller.setAspectFill(!controller.isAspectFill)
                 } label: {
@@ -482,6 +491,7 @@ public struct PlayerScreenView: View {
                             .padding(.vertical, 6)
                             .background(.ultraThinMaterial, in: Capsule())
                     }
+                    .accessibilityIdentifier("player_tracks_button")
 
                     if request.queue.count > 1 {
                         Button {
@@ -673,6 +683,18 @@ public struct PlayerScreenView: View {
         errorMessage = nil
         hasAutoSkippedIntro = false
         statusBanner = "正在解析播放地址与音轨..."
+
+        if appState.isDemoMode {
+            activeMediaSource = item.mediaSources?.first
+            selectedAudioEmbyIndex = activeMediaSource?.audioStreams.first?.index
+            selectedSubtitleEmbyIndex = activeMediaSource?.subtitleStreams.first?.index
+            statusBanner = "MPVKit 硬解 · 分块代理 · 4K Dolby Vision HEVC"
+            danmakuComments = DemoFixtures.danmakuSamples
+            danmakuStatusText = "星际穿越 · \(danmakuComments.count) 条"
+            controller.seek(to: 2.2)
+            showControls = true
+            return
+        }
 
         // 1. Offline local playback fast-path (works even in Airplane Mode!)
         if let localFileURL = await appState.downloads.completedFileURL(for: item.id) {
@@ -962,6 +984,13 @@ public struct PlayerScreenView: View {
         controller.togglePlayPause()
         updateNowPlayingInfo()
         Task { await reportProgress(force: true) }
+    }
+
+    private func togglePhoneOrientation() {
+        guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene else { return }
+        let isCurrentlyLandscape = scene.interfaceOrientation.isLandscape
+        let target: UIInterfaceOrientationMask = isCurrentlyLandscape ? .portrait : .landscapeRight
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: target)) { _ in }
     }
 
     private func seek(by delta: Double) {

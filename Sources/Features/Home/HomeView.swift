@@ -230,6 +230,7 @@ public struct HomeView: View {
                                     .foregroundStyle(.black)
                             }
                             .buttonStyle(.plain)
+                            .accessibilityIdentifier("hero_detail_button")
 
                             if item.isPlayable {
                                 Button {
@@ -259,6 +260,12 @@ public struct HomeView: View {
     }
 
     private func loadWithSWR() async {
+        if appState.isDemoMode {
+            heroItems = DemoFixtures.heroItems
+            appState.views = DemoFixtures.views
+            resumeItems = DemoFixtures.resumeItems
+            return
+        }
         guard let server = appState.activeServer else { return }
         let snapKey = "home_base_\(server.id.uuidString)"
         if let cached = await appState.snapshots.read(HomeBaseSnapshot.self, key: snapKey) {
@@ -375,6 +382,10 @@ private struct LazyLibraryRow: View {
     }
 
     private func loadRow() async {
+        if appState.isDemoMode {
+            items = DemoFixtures.latestItems
+            return
+        }
         guard let server = appState.activeServer, let token = appState.activeToken else { return }
         let snapKey = "latest_\(server.id.uuidString)_\(view.id)"
         if items.isEmpty, let cached = await appState.snapshots.read([MediaItem].self, key: snapKey) {

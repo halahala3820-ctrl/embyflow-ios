@@ -54,10 +54,15 @@ public final class AppState {
     public let streamProxy: LocalStreamProxy
     public let debugServer: LANDebugServer
     public let downloads: OfflineDownloadManager
+    public let isDemoMode: Bool
 
     private let defaultsKey = "embyflow.config.v1"
 
     public init() {
+        let args = ProcessInfo.processInfo.arguments
+        let demo = args.contains("--ui-testing-demo")
+        self.isDemoMode = demo
+
         let deviceName = UIDevice.current.name
         self.client = EmbyClient(deviceName: deviceName, diagnostics: .shared)
 
@@ -67,6 +72,17 @@ public final class AppState {
         self.streamProxy = LocalStreamProxy(cacheDirectory: cachesDir.appendingPathComponent("video_chunks"))
         self.debugServer = LANDebugServer(diagnostics: .shared)
         self.downloads = OfflineDownloadManager()
+
+        if demo {
+            self.servers = [DemoFixtures.server]
+            self.activeServerId = DemoFixtures.server.id
+            self.views = DemoFixtures.views
+            self.danmakuAPIURL = "https://danmu.example/api/v2"
+            if args.contains("--ui-testing-open-player"), let first = DemoFixtures.heroItems.first {
+                self.activePlayback = PlaybackRequest(item: first)
+            }
+            return
+        }
 
         loadPersistedState()
         Task {
@@ -83,11 +99,13 @@ public final class AppState {
     }
 
     public var activeToken: String? {
+        if isDemoMode { return "demo-token" }
         guard let id = activeServer?.id else { return nil }
         return KeychainTokenStore.shared.readToken(for: id)
     }
 
     public var isSignedIn: Bool {
+        if isDemoMode { return true }
         guard let server = activeServer, server.isLoggedIn, let token = activeToken, !token.isEmpty else {
             return false
         }
