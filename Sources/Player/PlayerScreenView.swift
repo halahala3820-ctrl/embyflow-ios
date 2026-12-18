@@ -713,17 +713,25 @@ public struct PlayerScreenView: View {
                 updateNowPlayingInfo()
                 let audioLabel = activeMediaSource?.audioStreams.first(where: { $0.index == selectedAudioEmbyIndex })?.readableLabel ?? "-"
                 let subLabel = activeMediaSource?.subtitleStreams.first(where: { $0.index == selectedSubtitleEmbyIndex })?.readableLabel ?? "关"
+                let engineName = controller.activeEngine.rawValue
+                let title = playerTitle
+                let playing = controller.isPlaying
+                let pos = controller.currentTime
+                let dur = controller.duration
+                let buf = controller.bufferedSeconds
+                let rate = controller.playbackRate
+                let dmCount = danmakuComments.count
                 await DiagnosticHub.shared.updatePlayer {
-                    $0.engineName = controller.activeEngine.rawValue
-                    $0.itemTitle = playerTitle
-                    $0.isPlaying = controller.isPlaying
-                    $0.positionSeconds = controller.currentTime
-                    $0.durationSeconds = controller.duration
-                    $0.bufferedSeconds = controller.bufferedSeconds
-                    $0.playbackRate = controller.playbackRate
+                    $0.engineName = engineName
+                    $0.itemTitle = title
+                    $0.isPlaying = playing
+                    $0.positionSeconds = pos
+                    $0.durationSeconds = dur
+                    $0.bufferedSeconds = buf
+                    $0.playbackRate = rate
                     $0.audioTrack = audioLabel
                     $0.subtitleTrack = subLabel
-                    $0.danmakuCount = danmakuComments.count
+                    $0.danmakuCount = dmCount
                 }
             }
         }
