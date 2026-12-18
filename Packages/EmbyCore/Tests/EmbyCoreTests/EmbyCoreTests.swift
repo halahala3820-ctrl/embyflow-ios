@@ -307,4 +307,63 @@ final class EmbyCoreTests: XCTestCase {
         XCTAssertEqual(k1, k2)
         XCTAssertNotEqual(k1, k3)
     }
+
+    // MARK: - 7. Danmaku Season Offset Matcher & Offline Manifest Store
+
+    func testDanmakuSeasonMatcherOffsetAndBlockedWords() {
+        let key = DanmakuSeasonMatcher.seasonKey(seriesId: "s1", seasonId: "sea2", itemId: "ep5")
+        XCTAssertEqual(key, "series:s1:season:sea2")
+
+        // User watches S02E03 (embyEpisodeNumber = 3) and picks index 14 in danmaku bangumi list -> offset = +12
+        let offset = DanmakuSeasonMatcher.computeOffset(embyEpisodeNumber: 3, chosenDanmakuIndex: 14)
+        XCTAssertEqual(offset, 12)
+
+        // Next episode S02E04 automatically resolves to index 15!
+        let nextIdx = DanmakuSeasonMatcher.resolveEpisodeIndex(embyEpisodeNumber: 4, offset: offset, totalEpisodes: 24)
+        XCTAssertEqual(nextIdx, 15)
+        XCTAssertNil(DanmakuSeasonMatcher.resolveEpisodeIndex(embyEpisodeNumber: 20, offset: offset, totalEpisodes: 24))
+
+        let words = DanmakuSeasonMatcher.parseBlockedWords("剧透，刷屏,广告\n  低能 ;")
+        XCTAssertEqual(words, ["剧透", "刷屏", "广告", "低能"])
+    }
+
+    func testOfflineManifestStorePersistenceAndCompletedLookup() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("offline-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = OfflineManifestStore(directory: dir)
+        var rec = OfflineDownloadRecord(
+            itemId: "movie-4k-1",
+            title: "星际穿越",
+            container: "mkv",
+            mediaSourceId: "src-1",
+            streamURLString: "https://v1-vod2.uhdnow.com/play/video/1",
+            serverBaseURL: "https://v1.uhdnow.com",
+            totalBytes: 1000,
+            downloadedBytes: 500,
+            status: .downloading
+        )
+        XCTAssertEqual(rec.progressFraction, 0.5, accuracy: 0.001)
+        await store.upsert(rec)
+        let pendingURL = await store.completedFileURL(forItemId: "movie-4k-1")
+        XCTAssertNil(pendingURL)
+
+        // Write simulated local media file & mark completed
+        let fileURL = await store.fileURL(for: rec)
+        try Data(repeating: 0xAB, count: 1000).write(to: fileURL)
+        rec.downloadedBytes = 1000
+        rec.status = .completed
+        await store.upsert(rec)
+
+        // Reload a fresh store instance from disk to verify persistence across restarts
+        let reloaded = OfflineManifestStore(directory: dir)
+        let foundURL = await reloaded.completedFileURL(forItemId: "movie-4k-1")
+        XCTAssertEqual(foundURL?.lastPathComponent, "movie-4k-1.mkv")
+        let diskBytes = await reloaded.totalDiskBytes()
+        XCTAssertEqual(diskBytes, 1000)
+
+        await reloaded.remove(itemId: "movie-4k-1")
+        let afterDelete = await reloaded.completedFileURL(forItemId: "movie-4k-1")
+        XCTAssertNil(afterDelete)
+    }
 }

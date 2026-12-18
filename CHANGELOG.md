@@ -32,3 +32,8 @@ All notable changes to **EmbyFlow** (iPhone & iPad Emby Client) will be document
 - Upgraded `HomeView` to render all 17+ libraries via on-demand `LazyLibraryRow` with per-library SWR snapshots and 7s auto-advancing Hero carousel.
 - Upgraded `ItemDetailView` with iPad wide two-column theater header, expandable iPhone plot summary, and tappable cast -> `PersonWorksView` drill-down.
 - Added persistent search history chips (`SearchHistoryManager`) and upgraded player gestures with real hardware volume (`MPVolumeView`), 3-zone double-tap (-10s / play-pause / +10s), pinch-to-zoom aspect toggle, haptics, and 4s auto-hide controls.
+
+### P6: Manual Danmaku Season Matching, Offline Downloads & Release Pipeline
+- Added `DanmakuSeasonMatcher` (season-level manual match + automatic episode offset persistence + multi-delimiter blocked words) and in-player `DanmakuMatchSheet` UI + full style/speed/font sliders.
+- Added `OfflineManifestStore`, `OfflineDownloadManager` (`URLSessionDownloadTask` pause/resume + `isExcludedFromBackup = true` + Origin Token Isolation), `DownloadsView` manager, Detail download button, and airplane-mode local playback fast-path in `PlayerScreenView`.
+- Added `.github/workflows/release.yml` for automated `v*` tag GitHub Releases with `EmbyFlow-vX.Y.Z-unsigned.ipa` and `SHA256SUMS.txt`.

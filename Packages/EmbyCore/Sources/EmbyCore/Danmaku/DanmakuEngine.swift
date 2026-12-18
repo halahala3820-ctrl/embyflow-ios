@@ -97,6 +97,44 @@ public struct DanmakuEpisodeOption: Codable, Identifiable, Sendable {
     public let episodeTitle: String
 }
 
+/// Computes stable season keys, episode offsets for manual danmaku matches,
+/// and multi-delimiter blocked keyword parsing (absorbing embymini/danmaku.rs).
+public enum DanmakuSeasonMatcher {
+    public static func seasonKey(seriesId: String?, seasonId: String?, itemId: String) -> String {
+        if let seriesId, !seriesId.isEmpty {
+            if let seasonId, !seasonId.isEmpty {
+                return "series:\(seriesId):season:\(seasonId)"
+            }
+            return "series:\(seriesId)"
+        }
+        return "item:\(itemId)"
+    }
+
+    /// Given the Emby episode number (1-based) and the chosen 0-based index in the danmaku bangumi list,
+    /// returns the offset to store so subsequent episodes resolve automatically.
+    public static func computeOffset(embyEpisodeNumber: Int?, chosenDanmakuIndex: Int) -> Int {
+        let ep = max(1, embyEpisodeNumber ?? 1)
+        return chosenDanmakuIndex - (ep - 1)
+    }
+
+    /// Resolves the 0-based index in a danmaku episode array for a given Emby episode number and saved offset.
+    public static func resolveEpisodeIndex(embyEpisodeNumber: Int?, offset: Int, totalEpisodes: Int) -> Int? {
+        guard totalEpisodes > 0 else { return nil }
+        let idx = (max(1, embyEpisodeNumber ?? 1) - 1) + offset
+        guard idx >= 0 && idx < totalEpisodes else { return nil }
+        return idx
+    }
+
+    /// Splits user-entered blocked words separated by newlines, English commas, or Chinese commas.
+    public static func parseBlockedWords(_ raw: String) -> [String] {
+        let separators = CharacterSet(charactersIn: "\n\r,，;；")
+        return raw
+            .components(separatedBy: separators)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+}
+
 /// Pure-Swift `/api/v2` (DanDanPlay compatible) parser, duplicate merger, filter, and lane allocator.
 public enum DanmakuProcessor {
     /// Parses DanDanPlay `/api/v2/comment/{episodeId}` `p` attribute: `"time,mode,color,userId"`.

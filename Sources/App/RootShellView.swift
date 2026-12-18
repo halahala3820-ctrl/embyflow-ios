@@ -6,6 +6,7 @@ public enum SidebarDestination: Hashable {
     case library(MediaItem)
     case search
     case favorites
+    case downloads
     case settings
 }
 
@@ -107,6 +108,9 @@ public struct RootShellView: View {
                     NavigationLink(value: SidebarDestination.favorites) {
                         Label("收藏", systemImage: "heart")
                     }
+                    NavigationLink(value: SidebarDestination.downloads) {
+                        Label("离线缓存", systemImage: "arrow.down.circle")
+                    }
                 }
 
                 if !appState.views.isEmpty {
@@ -142,6 +146,8 @@ public struct RootShellView: View {
                     SearchView()
                 case .favorites:
                     FavoritesView()
+                case .downloads:
+                    DownloadsView()
                 case .settings:
                     SettingsView()
                 }

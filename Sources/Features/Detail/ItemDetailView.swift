@@ -201,7 +201,42 @@ public struct ItemDetailView: View {
                     .background(Color.secondary.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
             }
             .buttonStyle(.plain)
+
+            if item.isPlayable {
+                offlineDownloadButton(for: item)
+            }
         }
+    }
+
+    @ViewBuilder
+    private func offlineDownloadButton(for item: MediaItem) -> some View {
+        let dl = appState.downloads.record(for: item.id)
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            if let dl, dl.status == .downloading {
+                appState.downloads.pauseDownload(itemId: item.id)
+                appState.showToast("已暂停离线下载")
+            } else if let dl, dl.status == .paused {
+                appState.downloads.resumeDownload(itemId: item.id, token: appState.activeToken ?? "")
+            } else if dl?.status.isTerminalSuccess == true {
+                appState.showToast("已缓存到本地，点击播放即可离线观看")
+            } else {
+                Task { await enqueueOfflineDownload(for: item) }
+            }
+        } label: {
+            Group {
+                if let dl, dl.status.isTerminalSuccess {
+                    Image(systemName: "arrow.down.circle.fill").foregroundStyle(.green)
+                } else if let dl, dl.status == .downloading {
+                    Text("\(Int(dl.progressFraction * 100))%").font(.caption2.bold().monospacedDigit()).foregroundStyle(AppTheme.accent)
+                } else {
+                    Image(systemName: "arrow.down.circle").foregroundStyle(.primary)
+                }
+            }
+            .padding(12)
+            .background(Color.secondary.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
+        }
+        .buttonStyle(.plain)
     }
 
     @ViewBuilder
@@ -522,6 +557,28 @@ public struct ItemDetailView: View {
             appState.showToast(next ? "已标记为已看" : "已标记为未看")
         } catch {
             appState.showToast(error.localizedDescription)
+        }
+    }
+
+    private func enqueueOfflineDownload(for item: MediaItem) async {
+        guard let server = appState.activeServer, let token = appState.activeToken else { return }
+        do {
+            let info = try await appState.client.fetchPlaybackInfo(profile: server, token: token, itemId: item.id)
+            guard let source = info.mediaSources.first(where: { $0.id == selectedSourceId }) ?? info.mediaSources.first,
+                  let url = EmbyClient.directStreamURL(baseURL: server.activeBaseURL, itemId: item.id, mediaSource: source) else {
+                appState.showToast("未找到可下载的媒体流")
+                return
+            }
+            appState.downloads.startDownload(
+                item: item,
+                source: source,
+                streamURL: url,
+                serverBaseURL: server.activeBaseURL,
+                token: token
+            )
+            appState.showToast("已开始离线缓存（可在「离线缓存」管理）")
+        } catch {
+            appState.showToast("获取下载链接失败：\(error.localizedDescription)")
         }
     }
 }

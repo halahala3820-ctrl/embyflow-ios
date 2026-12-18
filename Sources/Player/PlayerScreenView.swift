@@ -38,6 +38,8 @@ public struct PlayerScreenView: View {
     @State private var selectedAudioEmbyIndex: Int?
     @State private var selectedSubtitleEmbyIndex: Int?
     @State private var danmakuComments: [DanmakuComment] = []
+    @State private var danmakuStatusText: String = "未配置弹幕接口"
+    @State private var showDanmakuMatchSheet: Bool = false
 
     @State private var gestureHint: String?
     @State private var seekDragStart: Double?
@@ -195,6 +197,25 @@ public struct PlayerScreenView: View {
         }
         .onDisappear {
             cleanupPlayback()
+        }
+        .sheet(isPresented: $showDanmakuMatchSheet) {
+            DanmakuMatchSheet(item: currentItem) { anime, chosenIdx, episode in
+                let key = DanmakuSeasonMatcher.seasonKey(
+                    seriesId: currentItem.seriesId,
+                    seasonId: currentItem.seasonId,
+                    itemId: currentItem.id
+                )
+                let offset = DanmakuSeasonMatcher.computeOffset(
+                    embyEpisodeNumber: currentItem.indexNumber,
+                    chosenDanmakuIndex: chosenIdx
+                )
+                appState.saveDanmakuPick(
+                    DanmakuSeasonPick(animeId: anime.animeId, animeTitle: anime.animeTitle, episodeOffset: offset),
+                    forSeasonKey: key
+                )
+                Task { await fetchManualDanmaku(episodeId: episode.episodeId, title: anime.animeTitle) }
+            }
+            .environment(appState)
         }
     }
 
@@ -590,11 +611,37 @@ public struct PlayerScreenView: View {
 
                     case .danmaku:
                         VStack(alignment: .leading, spacing: 12) {
+                            HStack {
+                                Text(danmakuStatusText)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Button("手动匹配") {
+                                    showDanmakuMatchSheet = true
+                                }
+                                .font(.caption.weight(.semibold))
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                            }
+
                             Toggle("显示弹幕", isOn: $state.danmakuStyle.enabled)
                             Toggle("合并重复", isOn: $state.danmakuStyle.mergeDuplicates)
                             Toggle("屏蔽顶部", isOn: $state.danmakuStyle.hideTop)
                             Toggle("屏蔽底部", isOn: $state.danmakuStyle.hideBottom)
                             Toggle("屏蔽彩色", isOn: $state.danmakuStyle.hideColor)
+                            Text("不透明度：\(Int(appState.danmakuStyle.opacity * 100))%").font(.caption)
+                            Slider(value: $state.danmakuStyle.opacity, in: 0.1...1.0, step: 0.05)
+                            Text("字号缩放：\(String(format: "%.1fx", appState.danmakuStyle.fontScale))").font(.caption)
+                            Slider(value: $state.danmakuStyle.fontScale, in: 0.5...2.0, step: 0.1)
+                            Text("滚动速度：\(appState.danmakuStyle.speedStep) / 5").font(.caption)
+                            Slider(
+                                value: Binding(
+                                    get: { Double(appState.danmakuStyle.speedStep) },
+                                    set: { appState.danmakuStyle.speedStep = Int($0.rounded()) }
+                                ),
+                                in: 1...5,
+                                step: 1
+                            )
                             Text("显示区域：\(Int(appState.danmakuStyle.areaRatio * 100))%").font(.caption)
                             Slider(value: $state.danmakuStyle.areaRatio, in: 0.25...1.0, step: 0.25)
                             Text("时间偏移：\(String(format: "%+.1fs", appState.danmakuStyle.timeOffsetSeconds))").font(.caption)
@@ -623,10 +670,35 @@ public struct PlayerScreenView: View {
     // MARK: - Playback Lifecycle
 
     private func startPlayback(for item: MediaItem) async {
-        guard let server = appState.activeServer, let token = appState.activeToken else { return }
         errorMessage = nil
         hasAutoSkippedIntro = false
         statusBanner = "正在解析播放地址与音轨..."
+
+        // 1. Offline local playback fast-path (works even in Airplane Mode!)
+        if let localFileURL = await appState.downloads.completedFileURL(for: item.id) {
+            let ext = localFileURL.pathExtension.lowercased()
+            let chosenEngine: ActivePlaybackEngine = (DualEngineController.isMPVAvailable && ext != "mp4" && ext != "mov")
+                ? .mpvKit
+                : .avPlayer
+            statusBanner = "\(chosenEngine == .mpvKit ? "MPVKit 硬解" : "AVPlayer") · 本地离线"
+            controller.load(
+                url: localFileURL,
+                engine: chosenEngine,
+                headers: [:],
+                startSeconds: item.userData?.resumeSeconds ?? 0,
+                initialAudioMpvId: nil,
+                initialSubtitleMpvId: nil,
+                externalSubtitleURL: nil,
+                fallbackDuration: item.runtimeSeconds
+            )
+            updateNowPlayingInfo()
+            startBackgroundLoops()
+            scheduleAutoHideControls()
+            await loadDanmakuIfConfigured(for: item)
+            return
+        }
+
+        guard let server = appState.activeServer, let token = appState.activeToken else { return }
 
         do {
             let info = try await appState.client.fetchPlaybackInfo(profile: server, token: token, itemId: item.id)
@@ -821,18 +893,68 @@ public struct PlayerScreenView: View {
         let api = appState.danmakuAPIURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !api.isEmpty else {
             danmakuComments = []
+            danmakuStatusText = "未配置弹幕接口"
             return
         }
+        danmakuStatusText = "正在匹配弹幕..."
+        let seasonKey = DanmakuSeasonMatcher.seasonKey(
+            seriesId: item.seriesId,
+            seasonId: item.seasonId,
+            itemId: item.id
+        )
+
         do {
+            // 1. Prefer persisted season-level manual match & episode offset!
+            if let pick = appState.danmakuSeasonPicks[seasonKey] {
+                let episodes = try await appState.danmakuService.fetchEpisodes(apiBase: api, animeId: pick.animeId)
+                if let idx = DanmakuSeasonMatcher.resolveEpisodeIndex(
+                    embyEpisodeNumber: item.indexNumber,
+                    offset: pick.episodeOffset,
+                    totalEpisodes: episodes.count
+                ) {
+                    let loaded = try await appState.danmakuService.fetchComments(apiBase: api, episodeId: episodes[idx].episodeId)
+                    danmakuComments = loaded
+                    danmakuStatusText = "\(pick.animeTitle) · \(loaded.count) 条"
+                    return
+                }
+            }
+
+            // 2. Fallback to automatic title match
             let keyword = item.seriesName ?? item.name
             let results = try await appState.danmakuService.searchAnime(apiBase: api, keyword: keyword)
-            guard let firstAnime = results.first else { return }
+            guard let firstAnime = results.first else {
+                danmakuComments = []
+                danmakuStatusText = "未自动匹配，可点手动匹配"
+                return
+            }
             let episodes = try await appState.danmakuService.fetchEpisodes(apiBase: api, animeId: firstAnime.animeId)
             let epIdx = max(0, (item.indexNumber ?? 1) - 1)
-            guard epIdx < episodes.count else { return }
-            danmakuComments = try await appState.danmakuService.fetchComments(apiBase: api, episodeId: episodes[epIdx].episodeId)
+            guard epIdx < episodes.count else {
+                danmakuComments = []
+                danmakuStatusText = "集号超出，请手动匹配"
+                return
+            }
+            let loaded = try await appState.danmakuService.fetchComments(apiBase: api, episodeId: episodes[epIdx].episodeId)
+            danmakuComments = loaded
+            danmakuStatusText = "\(firstAnime.animeTitle) · \(loaded.count) 条"
         } catch {
+            danmakuStatusText = "弹幕加载失败（可手动匹配）"
             await DiagnosticHub.shared.log(.warn, category: "Danmaku", "弹幕加载失败（不影响正片播放）")
+        }
+    }
+
+    private func fetchManualDanmaku(episodeId: Int, title: String) async {
+        let api = appState.danmakuAPIURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !api.isEmpty else { return }
+        danmakuStatusText = "正在拉取弹幕..."
+        do {
+            let loaded = try await appState.danmakuService.fetchComments(apiBase: api, episodeId: episodeId)
+            danmakuComments = loaded
+            danmakuStatusText = "\(title) · \(loaded.count) 条（已记住本季）"
+            appState.showToast("弹幕已匹配（\(loaded.count) 条），同季后续集自动沿用")
+        } catch {
+            danmakuStatusText = "拉取失败"
+            appState.showToast("弹幕拉取失败")
         }
     }
 

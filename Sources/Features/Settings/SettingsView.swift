@@ -10,6 +10,7 @@ public struct SettingsView: View {
     @State private var videoBytes: UInt64 = 0
     @State private var danmakuBytes: UInt64 = 0
     @State private var snapshotBytes: UInt64 = 0
+    @State private var blockedWordsText: String = ""
     @State private var showDiagnosticsSheet: Bool = false
 
     public init() {}
@@ -126,16 +127,45 @@ public struct SettingsView: View {
                     }
                     Slider(value: $state.danmakuStyle.opacity, in: 0.1...1.0, step: 0.05) { _ in appState.persistState() }
                 }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("屏蔽词（逗号或换行分隔）").font(.footnote).foregroundStyle(.secondary)
+                    TextField("例如：剧透, 刷屏, 广告", text: $blockedWordsText)
+                        .textInputAutocapitalization(.never)
+                        .onChange(of: blockedWordsText) { _, newVal in
+                            appState.danmakuStyle.blockedWords = DanmakuSeasonMatcher.parseBlockedWords(newVal)
+                            appState.persistState()
+                        }
+                }
+
+                if !appState.danmakuSeasonPicks.isEmpty {
+                    HStack {
+                        Text("已记住 \(appState.danmakuSeasonPicks.count) 个季的手动弹幕匹配")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("清空记忆", role: .destructive) {
+                            appState.danmakuSeasonPicks.removeAll()
+                            appState.persistState()
+                        }
+                        .font(.caption)
+                    }
+                }
             }
 
             // MARK: Storage Governance
-            Section("缓存管理") {
+            Section("缓存与离线下载管理") {
+                NavigationLink {
+                    DownloadsView()
+                } label: {
+                    LabeledContent("离线缓存片源（\(appState.downloads.records.count)）", value: EmbyFormatter.bytes(appState.downloads.totalDiskBytes))
+                }
                 LabeledContent("视频分块缓存", value: EmbyFormatter.bytes(videoBytes))
-                LabeledContent("海报图片缓存", value: EmbyFormatter.bytes(imageBytes))
+                LabeledContent("海报缩略图缓存", value: EmbyFormatter.bytes(imageBytes))
                 LabeledContent("弹幕缓存", value: EmbyFormatter.bytes(danmakuBytes))
                 LabeledContent("首页秒开快照", value: EmbyFormatter.bytes(snapshotBytes))
 
-                Button("清理所有缓存", role: .destructive) {
+                Button("清理临时缓存（不删离线下载）", role: .destructive) {
                     Task { await clearAllCaches() }
                 }
             }
@@ -175,6 +205,8 @@ public struct SettingsView: View {
             }
         }
         .task {
+            blockedWordsText = appState.danmakuStyle.blockedWords.joined(separator: ", ")
+            await appState.downloads.refresh()
             await refreshCacheSizes()
         }
     }

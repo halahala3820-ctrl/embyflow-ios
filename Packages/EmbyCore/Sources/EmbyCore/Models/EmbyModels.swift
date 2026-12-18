@@ -368,6 +368,38 @@ public struct MediaItem: Codable, Identifiable, Hashable, Sendable {
         let excluded: Set<String> = ["livetv", "music", "audiobooks", "books", "playlists", "folders"]
         return !excluded.contains((collectionType ?? "").lowercased())
     }
+
+    public static func offlinePlaceholder(from record: OfflineDownloadRecord) -> MediaItem {
+        MediaItem(
+            id: record.itemId,
+            name: record.subtitle ?? record.title,
+            originalTitle: nil,
+            type: record.seriesId == nil ? "Movie" : "Episode",
+            collectionType: nil,
+            overview: nil,
+            productionYear: nil,
+            communityRating: nil,
+            officialRating: nil,
+            runTimeTicks: record.runtimeTicks,
+            seriesId: record.seriesId,
+            seriesName: record.seriesId == nil ? nil : record.title,
+            seasonId: nil,
+            seasonName: nil,
+            parentIndexNumber: nil,
+            indexNumber: nil,
+            genres: nil,
+            imageTags: nil,
+            backdropImageTags: nil,
+            parentBackdropImageTags: nil,
+            parentBackdropItemId: nil,
+            seriesPrimaryImageTag: nil,
+            userData: nil,
+            people: nil,
+            mediaSources: nil,
+            chapters: nil,
+            providerIds: nil
+        )
+    }
 }
 
 public struct PlaybackInfoResponse: Codable, Sendable {

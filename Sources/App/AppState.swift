@@ -53,6 +53,7 @@ public final class AppState {
     public let danmakuService: DanmakuService
     public let streamProxy: LocalStreamProxy
     public let debugServer: LANDebugServer
+    public let downloads: OfflineDownloadManager
 
     private let defaultsKey = "embyflow.config.v1"
 
@@ -65,6 +66,7 @@ public final class AppState {
         self.danmakuService = DanmakuService(cacheDirectory: cachesDir.appendingPathComponent("danmaku"))
         self.streamProxy = LocalStreamProxy(cacheDirectory: cachesDir.appendingPathComponent("video_chunks"))
         self.debugServer = LANDebugServer(diagnostics: .shared)
+        self.downloads = OfflineDownloadManager()
 
         loadPersistedState()
         Task {
@@ -188,6 +190,11 @@ public final class AppState {
 
     public func clearSearchHistory() {
         searchHistory = []
+        persistState()
+    }
+
+    public func saveDanmakuPick(_ pick: DanmakuSeasonPick, forSeasonKey key: String) {
+        danmakuSeasonPicks[key] = pick
         persistState()
     }
 
