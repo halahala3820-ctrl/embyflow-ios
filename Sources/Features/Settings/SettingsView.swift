@@ -76,8 +76,10 @@ public struct SettingsView: View {
 
             // MARK: Playback & Local Proxy
             Section("播放与本地缓存代理") {
-                Picker("播放内核", selection: $state.preferredEngine) {
-                    ForEach(PreferredPlayerEngine.allCases) { engine in
+                LabeledContent("增强解码内核", value: DualEngineController.isMPVAvailable ? "MPVKit (libmpv · HDR/DV 已就绪)" : "仅系统 AVPlayer")
+
+                Picker("播放内核策略", selection: $state.preferredEngine) {
+                    ForEach(PlaybackEnginePreference.allCases) { engine in
                         Text(engine.rawValue).tag(engine)
                     }
                 }

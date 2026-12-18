@@ -6,11 +6,6 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
-      enable_ksplayer:
-        description: "是否启用 KSPlayer/libmpv 增强内核（耗时稍长）"
-        required: false
-        default: "false"
-        type: boolean
       capture_screenshots:
         description: "是否拉起 iPhone + iPad 模拟器导出界面截图"
         required: false
@@ -46,13 +41,7 @@ jobs:
         working-directory: ${{ steps.root.outputs.dir }}/Packages/EmbyCore
         run: swift test
 
-      - name: Optionally enable KSPlayer in project.yml
-        if: ${{ github.event.inputs.enable_ksplayer == 'true' }}
-        working-directory: ${{ steps.root.outputs.dir }}
-        run: |
-          sed -i '' 's/# KSPlayer:/KSPlayer:/g; s/#   url:/  url:/g; s/#   branch:/  branch:/g; s/# - package: KSPlayer/- package: KSPlayer/g' project.yml
-
-      - name: Generate Xcode project
+      - name: Generate Xcode project (with MPVKit 1.1.1)
         working-directory: ${{ steps.root.outputs.dir }}
         run: |
           mkdir -p Resources

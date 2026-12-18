@@ -9,11 +9,9 @@ options:
 packages:
   EmbyCore:
     path: Packages/EmbyCore
-  # 如需启用 KSPlayer / libmpv（完整 MKV / 蓝光原盘 / ASS 特效字幕 / 杜比视界 Tone Mapping），
-  # 取消下方两行注释，并在下方 dependencies 中加入 "- package: KSPlayer"：
-  # KSPlayer:
-  #   url: https://github.com/kingslay/KSPlayer.git
-  #   branch: main
+  MPVKit:
+    url: https://github.com/mpvkit/MPVKit.git
+    from: "1.1.1"
 
 targets:
   EmbyFlow:
@@ -24,7 +22,8 @@ targets:
       - path: Sources
     dependencies:
       - package: EmbyCore
-      # - package: KSPlayer
+      - package: MPVKit
+        product: MPVKit
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.embyflow.ios

@@ -18,14 +18,6 @@ public struct PlaybackRequest: Identifiable, Hashable, Sendable {
     }
 }
 
-public enum PreferredPlayerEngine: String, Codable, CaseIterable, Identifiable, Sendable {
-    case auto = "自动（MP4用系统 / MKV用增强内核）"
-    case avPlayer = "AVPlayer（省电 · 原生画中画）"
-    case ksPlayer = "KSPlayer / libmpv（4K MKV · ASS 字幕）"
-
-    public var id: String { rawValue }
-}
-
 @MainActor
 @Observable
 public final class AppState {
@@ -33,7 +25,7 @@ public final class AppState {
     public var activeServerId: UUID?
     public var views: [MediaItem] = []
 
-    public var preferredEngine: PreferredPlayerEngine = .auto
+    public var preferredEngine: PlaybackEnginePreference = .auto
     public var videoCacheLimitGB: Double = 2.0
     public var preferLocalCacheProxy: Bool = true
     public var autoSkipIntro: Bool = false
@@ -45,6 +37,7 @@ public final class AppState {
     /// Preferred audio & subtitle languages carried over automatically across episodes.
     public var preferredAudioLanguage: String?
     public var preferredSubtitleLanguage: String?
+    public var subtitlesDisabled: Bool = false
 
     public var activePlayback: PlaybackRequest?
     public var showLoginSheet: Bool = false
@@ -186,7 +179,7 @@ public final class AppState {
         struct Persisted: Codable {
             let servers: [ServerProfile]
             let activeServerId: UUID?
-            let preferredEngine: PreferredPlayerEngine
+            let preferredEngine: PlaybackEnginePreference
             let videoCacheLimitGB: Double
             let preferLocalCacheProxy: Bool
             let autoSkipIntro: Bool
@@ -195,6 +188,7 @@ public final class AppState {
             let danmakuSeasonPicks: [String: DanmakuSeasonPick]
             let preferredAudioLanguage: String?
             let preferredSubtitleLanguage: String?
+            let subtitlesDisabled: Bool?
         }
 
         let model = Persisted(
@@ -208,7 +202,8 @@ public final class AppState {
             danmakuStyle: danmakuStyle,
             danmakuSeasonPicks: danmakuSeasonPicks,
             preferredAudioLanguage: preferredAudioLanguage,
-            preferredSubtitleLanguage: preferredSubtitleLanguage
+            preferredSubtitleLanguage: preferredSubtitleLanguage,
+            subtitlesDisabled: subtitlesDisabled
         )
         if let data = try? JSONEncoder().encode(model) {
             UserDefaults.standard.set(data, forKey: defaultsKey)
@@ -222,7 +217,7 @@ public final class AppState {
         struct Persisted: Codable {
             let servers: [ServerProfile]
             let activeServerId: UUID?
-            let preferredEngine: PreferredPlayerEngine
+            let preferredEngine: PlaybackEnginePreference
             let videoCacheLimitGB: Double
             let preferLocalCacheProxy: Bool
             let autoSkipIntro: Bool
@@ -231,6 +226,7 @@ public final class AppState {
             let danmakuSeasonPicks: [String: DanmakuSeasonPick]
             let preferredAudioLanguage: String?
             let preferredSubtitleLanguage: String?
+            let subtitlesDisabled: Bool?
         }
 
         guard let data = UserDefaults.standard.data(forKey: defaultsKey),
@@ -248,5 +244,6 @@ public final class AppState {
         self.danmakuSeasonPicks = model.danmakuSeasonPicks
         self.preferredAudioLanguage = model.preferredAudioLanguage
         self.preferredSubtitleLanguage = model.preferredSubtitleLanguage
+        self.subtitlesDisabled = model.subtitlesDisabled ?? false
     }
 }

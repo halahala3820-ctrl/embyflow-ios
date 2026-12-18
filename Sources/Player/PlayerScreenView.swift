@@ -1,20 +1,13 @@
 import SwiftUI
-import AVFoundation
-import AVKit
 import MediaPlayer
 import EmbyCore
 
-#if canImport(KSPlayer)
-import KSPlayer
-#endif
-
-/// Full-screen adaptive player supporting:
-/// - Built-in AVPlayer (hardware decode, native PiP, AirPlay, NowPlaying)
-/// - Optional KSPlayer / libmpv plug-in (`#if canImport(KSPlayer)`) for MKV/HDR/ASS
-/// - Local 127.0.0.1 chunk caching proxy (with 302 token stripping & hedged retries)
-/// - Touch gestures (brightness, volume, seek, long-press 2x speed)
-/// - iPad non-blocking side drawer + Magic Keyboard shortcuts (Space, Left/Right, D)
-/// - Emby Sessions progress reporting + next-episode auto-advance + track language inheritance
+/// Full-screen adaptive dual-engine player:
+/// - Automatically routes 4K HDR MKV / EAC3 / ASS / subrip (`v1.uhdnow.com`) to `MPVKit` (libmpv + Metal/VideoToolbox HDR)
+/// - Routes native MP4 / MOV / HLS to Apple `AVPlayer` (PiP / AirPlay / lowest battery)
+/// - Integrates `LocalStreamProxy` (127.0.0.1 chunk cache + hedging + 302 Token isolation)
+/// - Supports touch gestures, iPad non-blocking side drawer, Magic Keyboard shortcuts,
+///   cross-episode audio/subtitle language inheritance, intro skipping, and standard Emby Sessions sync.
 public struct PlayerScreenView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.dismiss) private var dismiss
@@ -27,14 +20,10 @@ public struct PlayerScreenView: View {
     @State private var currentItem: MediaItem
     @State private var activeMediaSource: MediaSource?
     @State private var playSessionId: String?
+    @State private var introWindow: IntroWindow?
+    @State private var hasAutoSkippedIntro: Bool = false
 
-    @State private var player = AVPlayer()
-    @State private var pipController: AVPictureInPictureController?
-    @State private var isPlaying: Bool = false
-    @State private var currentTime: Double = 0
-    @State private var duration: Double = 1
-    @State private var bufferedSeconds: Double = 0
-    @State private var playbackRate: Float = 1.0
+    @State private var controller = DualEngineController()
     @State private var isBoostSpeed: Bool = false
 
     @State private var showControls: Bool = true
@@ -44,14 +33,14 @@ public struct PlayerScreenView: View {
     @State private var statusBanner: String?
     @State private var errorMessage: String?
 
-    @State private var selectedAudioIndex: Int?
-    @State private var selectedSubtitleIndex: Int?
+    @State private var selectedAudioEmbyIndex: Int?
+    @State private var selectedSubtitleEmbyIndex: Int?
     @State private var danmakuComments: [DanmakuComment] = []
 
     @State private var gestureHint: String?
     @State private var seekDragStart: Double?
     @State private var reportTask: Task<Void, Never>?
-    @State private var timeObserverToken: Any?
+    @State private var telemetryTask: Task<Void, Never>?
 
     private enum SidePanelTab: String, CaseIterable {
         case episodes = "选集"
@@ -69,24 +58,35 @@ public struct PlayerScreenView: View {
         queueIndex + 1 < request.queue.count
     }
 
+    private var showIntroSkipPill: Bool {
+        guard let introWindow else { return false }
+        return introWindow.contains(controller.currentTime)
+    }
+
     public var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            AVPlayerSurfaceView(player: player) { controller in
-                self.pipController = controller
-            }
-            .ignoresSafeArea()
+            DualEngineSurfaceView(controller: controller)
+                .ignoresSafeArea()
 
             DanmakuOverlayView(
                 comments: danmakuComments,
-                currentTime: currentTime,
-                isPlaying: isPlaying,
+                currentTime: controller.currentTime,
+                isPlaying: controller.isPlaying,
                 style: appState.danmakuStyle
             )
             .ignoresSafeArea()
 
             gestureCaptureLayer
+
+            if controller.isBuffering && errorMessage == nil {
+                ProgressView()
+                    .scaleEffect(1.3)
+                    .tint(.white)
+                    .padding(16)
+                    .background(.ultraThinMaterial, in: Circle())
+            }
 
             if let hint = gestureHint {
                 Text(hint)
@@ -97,6 +97,30 @@ public struct PlayerScreenView: View {
                     .background(.ultraThinMaterial, in: Capsule())
             }
 
+            // Intro skip floating capsule
+            if showIntroSkipPill, let intro = introWindow, !isLocked {
+                VStack {
+                    Spacer()
+                    HStack {
+                        Spacer()
+                        Button {
+                            controller.seek(to: intro.endSeconds)
+                            appState.showToast("已跳过片头")
+                        } label: {
+                            Label(intro.label, systemImage: "forward.fill")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 10)
+                                .background(AppTheme.accent, in: Capsule())
+                                .shadow(radius: 6)
+                        }
+                        .padding(.trailing, 24)
+                        .padding(.bottom, showControls ? 116 : 36)
+                    }
+                }
+            }
+
             if showControls && !isLocked {
                 controlsOverlay
             }
@@ -104,9 +128,7 @@ public struct PlayerScreenView: View {
             if isLocked && showControls {
                 VStack {
                     Spacer()
-                    Button {
-                        isLocked = false
-                    } label: {
+                    Button { isLocked = false } label: {
                         Label("已锁屏 · 点击解锁", systemImage: "lock.fill")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white)
@@ -151,6 +173,14 @@ public struct PlayerScreenView: View {
                 Task { await reportProgress(force: true) }
             }
         }
+        .onChange(of: controller.currentTime) { _, newTime in
+            if appState.autoSkipIntro, !hasAutoSkippedIntro,
+               let intro = introWindow, intro.contains(newTime) {
+                hasAutoSkippedIntro = true
+                controller.seek(to: intro.endSeconds)
+                appState.showToast("已自动跳过片头")
+            }
+        }
         .task(id: currentItem.id) {
             await startPlayback(for: currentItem)
         }
@@ -159,7 +189,7 @@ public struct PlayerScreenView: View {
         }
     }
 
-    // MARK: - Gesture Layer (SenPlayer-style mobile controls)
+    // MARK: - Gesture Layer
 
     private var gestureCaptureLayer: some View {
         GeometryReader { geo in
@@ -178,11 +208,11 @@ public struct PlayerScreenView: View {
                     guard !isLocked else { return }
                     if pressing {
                         isBoostSpeed = true
-                        player.rate = 2.0
+                        controller.setRate(2.0, temporary: true)
                         gestureHint = "2.0x 倍速播放中"
                     } else if isBoostSpeed {
                         isBoostSpeed = false
-                        player.rate = isPlaying ? playbackRate : 0
+                        controller.setRate(controller.playbackRate, temporary: true)
                         gestureHint = nil
                     }
                 }, perform: {})
@@ -193,14 +223,12 @@ public struct PlayerScreenView: View {
                             let dx = value.translation.width
                             let dy = value.translation.height
                             if abs(dx) > abs(dy) {
-                                // Horizontal Seek
-                                if seekDragStart == nil { seekDragStart = currentTime }
+                                if seekDragStart == nil { seekDragStart = controller.currentTime }
                                 let delta = Double(dx / geo.size.width) * 180.0
-                                let target = max(0, min(duration, (seekDragStart ?? currentTime) + delta))
+                                let target = max(0, min(controller.duration, (seekDragStart ?? controller.currentTime) + delta))
                                 let sign = delta >= 0 ? "+" : ""
                                 gestureHint = "\(EmbyFormatter.clock(seconds: target)) (\(sign)\(Int(delta))s)"
                             } else {
-                                // Left half = screen brightness, right half = volume hint
                                 if value.startLocation.x < geo.size.width / 2 {
                                     let delta = -dy / geo.size.height * 0.04
                                     let next = max(0.05, min(1.0, UIScreen.main.brightness + delta))
@@ -214,8 +242,7 @@ public struct PlayerScreenView: View {
                         .onEnded { value in
                             if let base = seekDragStart {
                                 let delta = Double(value.translation.width / geo.size.width) * 180.0
-                                let target = max(0, min(duration, base + delta))
-                                seek(to: target)
+                                controller.seek(to: base + delta)
                             }
                             seekDragStart = nil
                             gestureHint = nil
@@ -246,16 +273,23 @@ public struct PlayerScreenView: View {
                     if let statusBanner {
                         Text(statusBanner)
                             .font(.caption2)
-                            .foregroundStyle(.white.opacity(0.8))
+                            .foregroundStyle(.white.opacity(0.82))
                     }
                 }
 
                 Spacer()
 
-                if pipController?.isPictureInPicturePossible == true {
-                    Button {
-                        pipController?.startPictureInPicture()
-                    } label: {
+                Button {
+                    controller.setAspectFill(!controller.isAspectFill)
+                } label: {
+                    Image(systemName: controller.isAspectFill ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                        .foregroundStyle(.white)
+                        .padding(10)
+                        .background(.ultraThinMaterial, in: Circle())
+                }
+
+                if controller.isPiPAvailable {
+                    Button { controller.startPiPIfAvailable() } label: {
                         Image(systemName: "pip.enter")
                             .foregroundStyle(.white)
                             .padding(10)
@@ -275,9 +309,7 @@ public struct PlayerScreenView: View {
                         .background(.ultraThinMaterial, in: Capsule())
                 }
 
-                Button {
-                    isLocked = true
-                } label: {
+                Button { isLocked = true } label: {
                     Image(systemName: "lock.open")
                         .foregroundStyle(.white)
                         .padding(10)
@@ -292,20 +324,20 @@ public struct PlayerScreenView: View {
             // Bottom transport bar
             VStack(spacing: 12) {
                 HStack(spacing: 10) {
-                    Text(EmbyFormatter.clock(seconds: currentTime))
+                    Text(EmbyFormatter.clock(seconds: controller.currentTime))
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.white)
 
                     Slider(
                         value: Binding(
-                            get: { currentTime },
-                            set: { seek(to: $0) }
+                            get: { controller.currentTime },
+                            set: { controller.seek(to: $0) }
                         ),
-                        in: 0...max(1, duration)
+                        in: 0...max(1, controller.duration)
                     )
                     .tint(AppTheme.accent)
 
-                    Text(EmbyFormatter.clock(seconds: duration))
+                    Text(EmbyFormatter.clock(seconds: controller.duration))
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.white)
                 }
@@ -316,7 +348,7 @@ public struct PlayerScreenView: View {
                     }
 
                     Button { togglePlayPause() } label: {
-                        Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                        Image(systemName: controller.isPlaying ? "pause.fill" : "play.fill")
                             .font(.title2)
                             .foregroundStyle(.white)
                             .frame(width: 44, height: 44)
@@ -343,12 +375,11 @@ public struct PlayerScreenView: View {
                     Menu {
                         ForEach([Float(0.75), 1.0, 1.25, 1.5, 2.0], id: \.self) { rate in
                             Button("\(String(format: "%.2g", rate))x") {
-                                playbackRate = rate
-                                if isPlaying { player.rate = rate }
+                                controller.setRate(rate)
                             }
                         }
                     } label: {
-                        Text("\(String(format: "%.2g", playbackRate))x")
+                        Text("\(String(format: "%.2g", controller.playbackRate))x")
                             .font(.caption.bold())
                             .foregroundStyle(.white)
                             .padding(.horizontal, 10)
@@ -448,15 +479,12 @@ public struct PlayerScreenView: View {
                             Text("音轨（换集自动沿用语言）").font(.caption).foregroundStyle(.secondary)
                             ForEach(activeMediaSource?.audioStreams ?? []) { stream in
                                 Button {
-                                    selectedAudioIndex = stream.index
-                                    appState.preferredAudioLanguage = stream.language
-                                    appState.persistState()
-                                    applyAVMediaSelection(mediaCharacteristic: .audible, languageCode: stream.language)
+                                    selectAudio(stream)
                                 } label: {
                                     HStack {
                                         Text(stream.readableLabel).font(.subheadline).foregroundStyle(.white)
                                         Spacer()
-                                        if selectedAudioIndex == stream.index {
+                                        if selectedAudioEmbyIndex == stream.index {
                                             Image(systemName: "checkmark").foregroundStyle(AppTheme.accent)
                                         }
                                     }
@@ -465,18 +493,29 @@ public struct PlayerScreenView: View {
                                 }
                             }
 
-                            Text("字幕").font(.caption).foregroundStyle(.secondary).padding(.top, 6)
+                            Text("字幕（换集自动沿用语言）").font(.caption).foregroundStyle(.secondary).padding(.top, 6)
+                            Button {
+                                disableSubtitles()
+                            } label: {
+                                HStack {
+                                    Text("关闭字幕").font(.subheadline).foregroundStyle(.white)
+                                    Spacer()
+                                    if selectedSubtitleEmbyIndex == nil {
+                                        Image(systemName: "checkmark").foregroundStyle(AppTheme.accent)
+                                    }
+                                }
+                                .padding(10)
+                                .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
+                            }
+
                             ForEach(activeMediaSource?.subtitleStreams ?? []) { stream in
                                 Button {
-                                    selectedSubtitleIndex = stream.index
-                                    appState.preferredSubtitleLanguage = stream.language
-                                    appState.persistState()
-                                    applyAVMediaSelection(mediaCharacteristic: .legible, languageCode: stream.language)
+                                    selectSubtitle(stream)
                                 } label: {
                                     HStack {
                                         Text(stream.readableLabel).font(.subheadline).foregroundStyle(.white)
                                         Spacer()
-                                        if selectedSubtitleIndex == stream.index {
+                                        if selectedSubtitleEmbyIndex == stream.index {
                                             Image(systemName: "checkmark").foregroundStyle(AppTheme.accent)
                                         }
                                     }
@@ -523,7 +562,8 @@ public struct PlayerScreenView: View {
     private func startPlayback(for item: MediaItem) async {
         guard let server = appState.activeServer, let token = appState.activeToken else { return }
         errorMessage = nil
-        statusBanner = "正在解析播放地址..."
+        hasAutoSkippedIntro = false
+        statusBanner = "正在解析播放地址与音轨..."
 
         do {
             let info = try await appState.client.fetchPlaybackInfo(profile: server, token: token, itemId: item.id)
@@ -533,12 +573,28 @@ public struct PlayerScreenView: View {
             }
             activeMediaSource = source
             playSessionId = info.playSessionId
+            introWindow = ChapterNavigator.detectIntroWindow(chapters: item.chapters, duration: item.runtimeSeconds)
 
-            // Inherit preferred audio/subtitle language from previous episode
-            selectedAudioIndex = source.audioStreams.first(where: { $0.language == appState.preferredAudioLanguage })?.index
-                ?? source.audioStreams.first(where: { $0.isDefault == true })?.index
-                ?? source.audioStreams.first?.index
-            selectedSubtitleIndex = source.subtitleStreams.first(where: { $0.language == appState.preferredSubtitleLanguage })?.index
+            // Resolve dual engine (MKV/HDR/EAC3 -> MPVKit, native MP4 -> AVPlayer)
+            let chosenEngine = PlaybackRouter.resolveEngine(
+                preference: appState.preferredEngine,
+                source: source,
+                mpvAvailable: DualEngineController.isMPVAvailable
+            )
+
+            // Inherit cross-episode audio & subtitle language preference
+            let tracks = TrackPreferenceMatcher.selectInitialTracks(
+                from: source,
+                preferredAudioLanguage: appState.preferredAudioLanguage,
+                preferredSubtitleLanguage: appState.preferredSubtitleLanguage,
+                subtitlesDisabled: appState.subtitlesDisabled
+            )
+            selectedAudioEmbyIndex = tracks.audioEmbyIndex
+            selectedSubtitleEmbyIndex = tracks.subtitleEmbyIndex
+
+            let externalSubURL: URL? = tracks.externalSubtitle.flatMap {
+                EmbyClient.subtitleURL(baseURL: server.activeBaseURL, itemId: item.id, mediaSourceId: source.id, stream: $0)
+            }
 
             guard let upstreamURL = EmbyClient.directStreamURL(baseURL: server.activeBaseURL, itemId: item.id, mediaSource: source) else {
                 errorMessage = "无法构造视频流地址"
@@ -546,6 +602,7 @@ public struct PlayerScreenView: View {
             }
 
             let playURL: URL
+            let modeLabel: String
             if appState.preferLocalCacheProxy,
                let proxyURL = await appState.streamProxy.registerStream(
                     upstreamURL: upstreamURL,
@@ -554,31 +611,41 @@ public struct PlayerScreenView: View {
                     fileExtension: source.container
                ) {
                 playURL = proxyURL
-                statusBanner = "本地分块代理 · \(source.specBadges.prefix(3).joined(separator: " "))"
+                modeLabel = "分块代理"
             } else {
                 playURL = upstreamURL
-                statusBanner = "直连播放 · \(source.specBadges.prefix(3).joined(separator: " "))"
+                modeLabel = "直连"
             }
 
-            let headers: [String: String] = [
-                "User-Agent": "\(EmbyClient.clientName)/\(EmbyClient.clientVersion)",
-                "X-Emby-Token": token
-            ]
-            let asset = AVURLAsset(url: playURL, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
-            let playerItem = AVPlayerItem(asset: asset)
+            let specs = source.specBadges.prefix(3).joined(separator: " ")
+            statusBanner = "\(chosenEngine == .mpvKit ? "MPVKit 硬解" : "AVPlayer") · \(modeLabel) · \(specs)"
 
-            player.replaceCurrentItem(with: playerItem)
-            installTimeObserver()
-
-            let resumeAt = item.userData?.resumeSeconds ?? 0
-            if resumeAt > 5 {
-                await player.seek(to: CMTime(seconds: resumeAt, preferredTimescale: 600))
-                currentTime = resumeAt
+            var headers: [String: String] = ["User-Agent": "\(EmbyClient.clientName)/\(EmbyClient.clientVersion)"]
+            if let policy = OriginTokenPolicy(serverBaseURL: server.activeBaseURL, token: token),
+               policy.shouldAttachToken(for: playURL) {
+                headers["X-Emby-Token"] = token
             }
 
-            duration = max(1, item.runtimeSeconds)
-            player.playImmediately(atRate: playbackRate)
-            isPlaying = true
+            let stateRef = appState
+            controller.onPlaybackEnded = { [weak stateRef] in
+                if hasNextEpisode {
+                    playNextEpisode()
+                } else {
+                    stateRef?.showToast("本片已播放完毕")
+                }
+            }
+
+            controller.load(
+                url: playURL,
+                engine: chosenEngine,
+                headers: headers,
+                startSeconds: item.userData?.resumeSeconds ?? 0,
+                initialAudioMpvId: tracks.audioMpvId,
+                initialSubtitleMpvId: tracks.subtitleMpvId,
+                externalSubtitleURL: externalSubURL,
+                fallbackDuration: item.runtimeSeconds
+            )
+
             updateNowPlayingInfo()
 
             await appState.client.reportPlaybackStart(
@@ -587,46 +654,48 @@ public struct PlayerScreenView: View {
                 itemId: item.id,
                 mediaSourceId: source.id,
                 playSessionId: playSessionId,
-                positionSeconds: currentTime
+                positionSeconds: controller.currentTime
             )
-            startHeartbeatReporting()
+            startBackgroundLoops()
             await loadDanmakuIfConfigured(for: item)
         } catch {
             errorMessage = error.localizedDescription
         }
     }
 
-    private func installTimeObserver() {
-        if let token = timeObserverToken {
-            player.removeTimeObserver(token)
-        }
-        let interval = CMTime(seconds: 0.5, preferredTimescale: 600)
-        timeObserverToken = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { time in
-            Task { @MainActor in
-                let sec = time.seconds
-                if sec.isFinite { currentTime = sec }
-                if let dur = player.currentItem?.duration.seconds, dur.isFinite, dur > 1 {
-                    duration = dur
-                }
-                if let range = player.currentItem?.loadedTimeRanges.first?.timeRangeValue {
-                    bufferedSeconds = max(0, (range.start.seconds + range.duration.seconds) - currentTime)
-                }
-                isPlaying = player.timeControlStatus == .playing
-                await DiagnosticHub.shared.updatePlayer {
-                    $0.engineName = "AVPlayer"
-                    $0.itemTitle = playerTitle
-                    $0.isPlaying = isPlaying
-                    $0.positionSeconds = currentTime
-                    $0.durationSeconds = duration
-                    $0.bufferedSeconds = bufferedSeconds
-                    $0.playbackRate = playbackRate
-                    $0.danmakuCount = danmakuComments.count
-                }
-            }
+    private func selectAudio(_ stream: MediaStream) {
+        selectedAudioEmbyIndex = stream.index
+        appState.preferredAudioLanguage = stream.language
+        appState.persistState()
+        let mpvId = activeMediaSource.flatMap { TrackPreferenceMatcher.mpvAudioId(forEmbyIndex: stream.index, in: $0) }
+        controller.selectAudioTrack(mpvId: mpvId, languageCode: stream.language)
+    }
+
+    private func selectSubtitle(_ stream: MediaStream) {
+        selectedSubtitleEmbyIndex = stream.index
+        appState.subtitlesDisabled = false
+        appState.preferredSubtitleLanguage = stream.language
+        appState.persistState()
+
+        if stream.isExternal == true,
+           let server = appState.activeServer,
+           let source = activeMediaSource,
+           let url = EmbyClient.subtitleURL(baseURL: server.activeBaseURL, itemId: currentItem.id, mediaSourceId: source.id, stream: stream) {
+            controller.selectSubtitleTrack(mpvId: nil, externalURL: url, languageCode: stream.language)
+        } else {
+            let mpvId = activeMediaSource.flatMap { TrackPreferenceMatcher.mpvInternalSubtitleId(forEmbyIndex: stream.index, in: $0) }
+            controller.selectSubtitleTrack(mpvId: mpvId, externalURL: nil, languageCode: stream.language)
         }
     }
 
-    private func startHeartbeatReporting() {
+    private func disableSubtitles() {
+        selectedSubtitleEmbyIndex = nil
+        appState.subtitlesDisabled = true
+        appState.persistState()
+        controller.selectSubtitleTrack(mpvId: nil, externalURL: nil, languageCode: nil)
+    }
+
+    private func startBackgroundLoops() {
         reportTask?.cancel()
         reportTask = Task {
             while !Task.isCancelled {
@@ -635,21 +704,44 @@ public struct PlayerScreenView: View {
                 await reportProgress(force: false)
             }
         }
+
+        telemetryTask?.cancel()
+        telemetryTask = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard !Task.isCancelled else { break }
+                updateNowPlayingInfo()
+                let audioLabel = activeMediaSource?.audioStreams.first(where: { $0.index == selectedAudioEmbyIndex })?.readableLabel ?? "-"
+                let subLabel = activeMediaSource?.subtitleStreams.first(where: { $0.index == selectedSubtitleEmbyIndex })?.readableLabel ?? "关"
+                await DiagnosticHub.shared.updatePlayer {
+                    $0.engineName = controller.activeEngine.rawValue
+                    $0.itemTitle = playerTitle
+                    $0.isPlaying = controller.isPlaying
+                    $0.positionSeconds = controller.currentTime
+                    $0.durationSeconds = controller.duration
+                    $0.bufferedSeconds = controller.bufferedSeconds
+                    $0.playbackRate = controller.playbackRate
+                    $0.audioTrack = audioLabel
+                    $0.subtitleTrack = subLabel
+                    $0.danmakuCount = danmakuComments.count
+                }
+            }
+        }
     }
 
     private func reportProgress(force: Bool) async {
         guard let server = appState.activeServer,
               let token = appState.activeToken,
               let source = activeMediaSource else { return }
-        if !force && !isPlaying { return }
+        if !force && !controller.isPlaying { return }
         await appState.client.reportPlaybackProgress(
             profile: server,
             token: token,
             itemId: currentItem.id,
             mediaSourceId: source.id,
             playSessionId: playSessionId,
-            positionSeconds: currentTime,
-            isPaused: !isPlaying
+            positionSeconds: controller.currentTime,
+            isPaused: !controller.isPlaying
         )
     }
 
@@ -673,24 +765,13 @@ public struct PlayerScreenView: View {
     }
 
     private func togglePlayPause() {
-        if isPlaying {
-            player.pause()
-            isPlaying = false
-        } else {
-            player.playImmediately(atRate: playbackRate)
-            isPlaying = true
-        }
+        controller.togglePlayPause()
         updateNowPlayingInfo()
         Task { await reportProgress(force: true) }
     }
 
     private func seek(by delta: Double) {
-        seek(to: max(0, min(duration, currentTime + delta)))
-    }
-
-    private func seek(to seconds: Double) {
-        currentTime = seconds
-        player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        controller.seek(to: controller.currentTime + delta)
         updateNowPlayingInfo()
     }
 
@@ -701,21 +782,12 @@ public struct PlayerScreenView: View {
         currentItem = request.queue[queueIndex]
     }
 
-    private func applyAVMediaSelection(mediaCharacteristic: AVMediaCharacteristic, languageCode: String?) {
-        guard let item = player.currentItem,
-              let group = item.asset.mediaSelectionGroup(forMediaCharacteristic: mediaCharacteristic) else { return }
-        if let lang = languageCode?.lowercased(),
-           let option = group.options.first(where: { ($0.locale?.language.languageCode?.identifier.lowercased() ?? "").contains(lang) }) {
-            item.select(option, in: group)
-        }
-    }
-
     private func updateNowPlayingInfo() {
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: playerTitle,
-            MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
-            MPMediaItemPropertyPlaybackDuration: duration,
-            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? playbackRate : 0.0
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: controller.currentTime,
+            MPMediaItemPropertyPlaybackDuration: controller.duration,
+            MPNowPlayingInfoPropertyPlaybackRate: controller.isPlaying ? controller.playbackRate : 0.0
         ]
         if let series = currentItem.seriesName {
             info[MPMediaItemPropertyAlbumTitle] = series
@@ -733,7 +805,7 @@ public struct PlayerScreenView: View {
             itemId: currentItem.id,
             mediaSourceId: source.id,
             playSessionId: playSessionId,
-            positionSeconds: currentTime
+            positionSeconds: controller.currentTime
         )
     }
 
@@ -744,38 +816,9 @@ public struct PlayerScreenView: View {
 
     private func cleanupPlayback() {
         reportTask?.cancel()
-        if let token = timeObserverToken {
-            player.removeTimeObserver(token)
-            timeObserverToken = nil
-        }
-        player.pause()
+        telemetryTask?.cancel()
+        controller.shutdown()
         Task { await reportStop() }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     }
-}
-
-/// UIKit AVPlayerLayer wrapper that exposes AVPictureInPictureController cleanly to SwiftUI.
-private struct AVPlayerSurfaceView: UIViewRepresentable {
-    let player: AVPlayer
-    let onPiPReady: (AVPictureInPictureController?) -> Void
-
-    func makeUIView(context: Context) -> PlayerContainerView {
-        let view = PlayerContainerView()
-        view.playerLayer.player = player
-        view.playerLayer.videoGravity = .resizeAspect
-        if AVPictureInPictureController.isPictureInPictureSupported() {
-            let controller = AVPictureInPictureController(playerLayer: view.playerLayer)
-            DispatchQueue.main.async { onPiPReady(controller) }
-        }
-        return view
-    }
-
-    func updateUIView(_ uiView: PlayerContainerView, context: Context) {
-        uiView.playerLayer.player = player
-    }
-}
-
-private final class PlayerContainerView: UIView {
-    override static var layerClass: AnyClass { AVPlayerLayer.self }
-    var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
 }

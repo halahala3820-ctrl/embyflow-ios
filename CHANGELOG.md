@@ -21,3 +21,8 @@ All notable changes to **EmbyFlow** (iPhone & iPad Emby Client) will be document
 - Extracted pure-Swift `StreamCacheEngine` into `EmbyCore` with RFC 7233 `HTTPRangeSpec`, single round-trip block fetch (eliminated duplicate block downloads), single-flight 10x concurrency deduplication, true hedged-request recovery, 302 Origin Token Isolation with expired CDN auto re-resolution, background ahead prefetch, and LRU disk eviction.
 - Refactored `LocalStreamProxy` into a thin `Network.framework` loopback adapter over `StreamCacheEngine`.
 - Verified 20/20 offline Swift 6 unit/stress tests + live `v1-vod2.uhdnow.com` 11.66 GB 4K MKV benchmark (`2407ms` cold -> `1ms` cached, valid EBML header & tail Cues block).
+
+### P4: Dual-Engine Player (`MPVKit 1.1.1` + `AVPlayer`) & Playback Coordination
+- Integrated open-source LGPL `MPVKit 1.1.1` (`Libmpv` + `FFmpeg` + `MoltenVK` + `Libplacebo` + `Libdovi` Dolby Vision + `Libass` + VideoToolbox HDR hardware decode) with official `MPVMetalLayer` EDR/1x1 workarounds and iOS background GPU crash protection.
+- Added `EmbyCore` `PlaybackRouter`, `TrackPreferenceMatcher` (cross-episode language alias matching & mpv `aid`/`sid` mapping), and `ChapterNavigator` (IntroSkipper & named OP skip detection) with full unit tests.
+- Upgraded `PlayerScreenView` with dual-engine auto-routing (MKV/HDR -> MPVKit, native MP4 -> AVPlayer), intro skip pill + auto-skip, external/internal subtitle & audio switching, aspect fill/fit toggle, EOF auto-next, and live telemetry.
