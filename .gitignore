@@ -1,0 +1,14 @@
+# Xcode & SwiftPM
+.build/
+build/
+*.xcodeproj/
+*.xcworkspace/
+DerivedData/
+*.ipa
+*.xcresult
+
+# Local secrets (never commit credentials)
+.env
+.env.local
+*.xcconfig.local
+.DS_Store

@@ -1,0 +1,277 @@
+import XCTest
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+@testable import EmbyCore
+
+/// Deterministic scriptable transport for testing EmbyClient & DanmakuService offline.
+private actor MockHTTPTransport: HTTPTransport {
+    enum Action: Sendable {
+        case response(statusCode: Int, headers: [String: String] = [:], body: Data = Data())
+        case error(NSError)
+    }
+
+    private var queue: [Action]
+    private(set) var recordedRequests: [URLRequest] = []
+
+    init(_ actions: [Action]) {
+        self.queue = actions
+    }
+
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        recordedRequests.append(request)
+        let action = queue.isEmpty ? .response(statusCode: 200) : queue.removeFirst()
+        switch action {
+        case .error(let err):
+            throw err
+        case .response(let code, let headers, let body):
+            let url = request.url ?? URL(string: "https://v1.uhdnow.com")!
+            let http = HTTPURLResponse(url: url, statusCode: code, httpVersion: "HTTP/1.1", headerFields: headers)!
+            return (body, http)
+        }
+    }
+}
+
+final class EmbyCoreTests: XCTestCase {
+    // MARK: - 1. URL & Origin Token Isolation
+
+    func testURLNormalizationAndSubpathPreservation() {
+        XCTAssertEqual(URLNormalizer.normalizeBaseURL("v1.uhdnow.com/"), "https://v1.uhdnow.com")
+        XCTAssertEqual(URLNormalizer.normalizeBaseURL("https://v1.uhdnow.com:443/"), "https://v1.uhdnow.com")
+        XCTAssertEqual(URLNormalizer.normalizeBaseURL("http://192.168.1.5", port: 8096), "http://192.168.1.5:8096")
+
+        let url = URLNormalizer.apiURL(base: "https://v1.uhdnow.com", path: "/System/Info/Public")
+        XCTAssertEqual(url?.absoluteString, "https://v1.uhdnow.com/emby/System/Info/Public")
+
+        let alreadyPrefixed = URLNormalizer.apiURL(base: "https://example.com/emby", path: "/Users/1/Views")
+        XCTAssertEqual(alreadyPrefixed?.absoluteString, "https://example.com/emby/Users/1/Views")
+    }
+
+    func testOriginTokenIsolationBlocksCDNAndSubdomainLeak() {
+        let policy = OriginTokenPolicy(serverBaseURL: "https://v1.uhdnow.com", token: "secret-token")!
+        XCTAssertTrue(policy.shouldAttachToken(for: URL(string: "https://v1.uhdnow.com/emby/Videos/123/stream")!))
+        XCTAssertFalse(policy.shouldAttachToken(for: URL(string: "https://cdn-edge.cloud-drive.example/video.mkv")!))
+        XCTAssertFalse(policy.shouldAttachToken(for: URL(string: "https://v1-vod2.uhdnow.com/play/video/SAMPLE?api_key=abc")!))
+        XCTAssertFalse(policy.shouldAttachToken(for: URL(string: "http://v1.uhdnow.com/emby/Videos/123/stream")!))
+    }
+
+    // MARK: - 2. Real UHD Media Server 4.9.3.0 Schema & Player Routing
+
+    func testRealUHDPlaybackInfoDecodingAndEnhancedPlayerRouting() throws {
+        let json = """
+        {
+          "PlaySessionId": "session-1",
+          "MediaSources": [{
+            "Id": "src-4k-mkv",
+            "Name": "Sample 4K HDR",
+            "Container": "mkv",
+            "Size": 12517631040,
+            "Bitrate": 24000000,
+            "SupportsDirectPlay": true,
+            "SupportsDirectStream": true,
+            "DirectStreamUrl": "https://v1-vod2.uhdnow.com/play/video/SAMPLE_ID?api_key=test_key",
+            "MediaStreams": [
+              {"Index": 0, "Type": "Video", "Codec": "hevc", "Width": 3840, "Height": 2160, "VideoRange": "HDR"},
+              {"Index": 1, "Type": "Audio", "Codec": "eac3", "Language": "jpn", "Channels": 6, "IsDefault": true},
+              {"Index": 2, "Type": "Subtitle", "Codec": "subrip", "Language": "chi", "IsExternal": false}
+            ]
+          }]
+        }
+        """.data(using: .utf8)!
+
+        let resp = try JSONDecoder().decode(PlaybackInfoResponse.self, from: json)
+        XCTAssertEqual(resp.mediaSources.count, 1)
+        let src = resp.mediaSources[0]
+        XCTAssertEqual(src.container, "mkv")
+        XCTAssertTrue(src.requiresEnhancedPlayer)
+        XCTAssertTrue(src.specBadges.contains("4K"))
+        XCTAssertTrue(src.specBadges.contains("HDR"))
+        XCTAssertTrue(src.specBadges.contains("HEVC"))
+        XCTAssertTrue(src.specBadges.contains("5.1"))
+
+        let url = EmbyClient.directStreamURL(baseURL: "https://v1.uhdnow.com", itemId: "item-1", mediaSource: src)
+        XCTAssertEqual(url?.host, "v1-vod2.uhdnow.com")
+        XCTAssertTrue(url?.query?.contains("api_key=test_key") == true)
+    }
+
+    func testNativeMP4SourceDoesNotForceEnhancedPlayer() throws {
+        let json = """
+        {
+          "Id": "src-mp4",
+          "Container": "mp4",
+          "MediaStreams": [
+            {"Index": 0, "Type": "Video", "Codec": "h264", "Width": 1920, "Height": 1080},
+            {"Index": 1, "Type": "Audio", "Codec": "aac", "Channels": 2}
+          ]
+        }
+        """.data(using: .utf8)!
+        let src = try JSONDecoder().decode(MediaSource.self, from: json)
+        XCTAssertFalse(src.requiresEnhancedPlayer)
+    }
+
+    // MARK: - 3. HTTPStatusPolicy & EmbyClient Resilience (Offline Mock Tests)
+
+    func testCloudflareAndRetryPolicy() {
+        XCTAssertEqual(HTTPStatusPolicy.classify(522), .busy)
+        XCTAssertTrue(HTTPStatusPolicy.shouldRetry(statusCode: 522, isIdempotent: true))
+        XCTAssertFalse(HTTPStatusPolicy.shouldRetry(statusCode: 522, isIdempotent: false))
+        XCTAssertTrue(HTTPStatusPolicy.shouldRetry(statusCode: 429, isIdempotent: false))
+        XCTAssertFalse(HTTPStatusPolicy.shouldRetry(statusCode: 504, isIdempotent: true))
+        XCTAssertFalse(HTTPStatusPolicy.shouldRetry(statusCode: 401, isIdempotent: true))
+
+        XCTAssertEqual(HTTPStatusPolicy.parseRetryAfter(header: "3"), 3)
+        XCTAssertEqual(HTTPStatusPolicy.backoffDelay(attempt: 0, retryAfter: 12), 5.0)
+        XCTAssertTrue(HTTPStatusPolicy.describe(statusCode: 522, body: "<html>CF</html>").contains("Cloudflare"))
+        XCTAssertFalse(HTTPStatusPolicy.describe(statusCode: 522, body: "<html>CF</html>").contains("<html>"))
+    }
+
+    func testEmbyClientRetriesCloudflare522AndRecordsTrace() async throws {
+        let hub = DiagnosticHub()
+        let okJSON = #"{"ServerName":"UHD","Version":"4.9.3.0","Id":"UHD"}"#.data(using: .utf8)!
+        let mock = MockHTTPTransport([
+            .response(statusCode: 522, headers: ["CF-RAY": "ray-1"]),
+            .response(statusCode: 503, headers: ["CF-RAY": "ray-2"]),
+            .response(statusCode: 200, headers: ["CF-RAY": "ray-3"], body: okJSON)
+        ])
+
+        let client = EmbyClient(deviceName: "TestPad", diagnostics: hub, transport: mock, retryDelayScale: 0.0)
+        let info = try await client.probePublicInfo(baseURL: "https://v1.uhdnow.com")
+
+        XCTAssertEqual(info.serverName, "UHD")
+        let reqCount = await mock.recordedRequests.count
+        XCTAssertEqual(reqCount, 3)
+
+        let snap = await hub.snapshot()
+        XCTAssertEqual(snap.httpTraces.last?.retries, 2)
+        XCTAssertEqual(snap.httpTraces.last?.cfRay, "ray-3")
+        XCTAssertEqual(snap.httpTraces.last?.statusCode, 200)
+    }
+
+    func testEmbyClientDoesNotRetryNonIdempotentPostOn502() async {
+        let hub = DiagnosticHub()
+        let mock = MockHTTPTransport([
+            .response(statusCode: 502),
+            .response(statusCode: 200)
+        ])
+        let client = EmbyClient(deviceName: "TestPhone", diagnostics: hub, transport: mock, retryDelayScale: 0.0)
+        let profile = ServerProfile(name: "UHD", routes: ["https://v1.uhdnow.com"], userId: "u1", username: "test")
+
+        do {
+            try await client.setFavorite(profile: profile, token: "tok", itemId: "item-1", favorite: true)
+            XCTFail("Expected HTTP 502 error")
+        } catch let err as EmbyError {
+            if case .status(let code, _) = err {
+                XCTAssertEqual(code, 502)
+            } else {
+                XCTFail("Unexpected error: \(err)")
+            }
+        } catch {
+            XCTFail("Unexpected error type: \(error)")
+        }
+
+        let reqCount = await mock.recordedRequests.count
+        XCTAssertEqual(reqCount, 1, "Non-idempotent POST must not retry on 502")
+    }
+
+    func testEmbyClientThrowsUnauthorizedOn401() async {
+        let hub = DiagnosticHub()
+        let mock = MockHTTPTransport([.response(statusCode: 401)])
+        let client = EmbyClient(deviceName: "TestPhone", diagnostics: hub, transport: mock, retryDelayScale: 0.0)
+        let profile = ServerProfile(name: "UHD", routes: ["https://v1.uhdnow.com"], userId: "u1", username: "test")
+
+        do {
+            _ = try await client.fetchViews(profile: profile, token: "expired")
+            XCTFail("Expected unauthorized")
+        } catch let err as EmbyError {
+            XCTAssertEqual(err, .unauthorized)
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+    }
+
+    func testDiagnosticRedactorHidesAllSecretFormats() {
+        let raw = "GET /play/video/1?api_key=abc123&Token=xyz X-Emby-Token: supersecret password=mysecret"
+        let cleaned = DiagnosticRedactor.redact(raw)
+        XCTAssertFalse(cleaned.contains("abc123"))
+        XCTAssertFalse(cleaned.contains("xyz"))
+        XCTAssertFalse(cleaned.contains("supersecret"))
+        XCTAssertFalse(cleaned.contains("mysecret"))
+    }
+
+    // MARK: - 4. SWR SnapshotStore
+
+    func testSnapshotStoreLRUEvictionAndOversizedGuard() async {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("snap-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = SnapshotStore(directory: tempDir, maxTotalBytes: 1200)
+        let entry1 = String(repeating: "A", count: 220)
+        let entry2 = String(repeating: "B", count: 220)
+        let entry3 = String(repeating: "C", count: 220)
+        let hugeEntry = String(repeating: "H", count: 900) // > maxTotalBytes / 4, must be rejected
+
+        await store.write(entry1, key: "k1")
+        try? await Task.sleep(nanoseconds: 15_000_000)
+        await store.write(entry2, key: "k2")
+        try? await Task.sleep(nanoseconds: 15_000_000)
+        await store.write(entry3, key: "k3")
+        await store.write(hugeEntry, key: "huge")
+
+        let readHuge = await store.read(String.self, key: "huge")
+        let readNewest = await store.read(String.self, key: "k3")
+        XCTAssertNil(readHuge)
+        XCTAssertEqual(readNewest, entry3)
+
+        await store.clear()
+        let bytes = await store.totalBytes()
+        XCTAssertEqual(bytes, 0)
+    }
+
+    // MARK: - 5. Danmaku Parsing, Merging, Lane Scheduling & Offline Cache Fallback
+
+    func testDanmakuParsingMergingAndLanes() {
+        let json = """
+        {"comments":[
+          {"cid":1,"p":"10.0,1,16777215,u1","m":"前方高能"},
+          {"cid":2,"p":"11.2,1,16777215,u2","m":"前方高能"},
+          {"cid":3,"p":"12.0,5,16711680,u3","m":"剧透警告"}
+        ]}
+        """.data(using: .utf8)!
+
+        let parsed = DanmakuProcessor.parseAPIComments(from: json)
+        XCTAssertEqual(parsed.count, 3)
+
+        var style = DanmakuStyle()
+        style.blockedWords = ["剧透"]
+        let prepared = DanmakuProcessor.prepare(comments: parsed, style: style)
+        XCTAssertEqual(prepared.count, 1)
+        XCTAssertEqual(prepared[0].repeatCount, 2)
+
+        var scheduler = DanmakuLaneScheduler(laneCount: 4, viewportWidth: 1000)
+        let active1 = scheduler.assignLane(for: prepared[0], at: 10.0, duration: 7.8)
+        let active2 = scheduler.assignLane(for: prepared[0], at: 10.1, duration: 7.8)
+        XCTAssertEqual(active1?.lane, 0)
+        XCTAssertEqual(active2?.lane, 1)
+    }
+
+    func testDanmakuServiceUsesCacheAndFallsBackWhenAPIFails() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("dm-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let body = #"{"comments":[{"cid":10,"p":"5.5,1,16777215,u1","m":"真香"}]}"#.data(using: .utf8)!
+        let mock = MockHTTPTransport([
+            .response(statusCode: 200, body: body),
+            .error(NSError(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet))
+        ])
+
+        // 0s TTL forces a network fetch on second call so we can verify stale-cache fallback!
+        let service = DanmakuService(cacheDirectory: tempDir, transport: mock, freshTTL: 0)
+        let first = try await service.fetchComments(apiBase: "https://danmu.example/token123", episodeId: 9001)
+        XCTAssertEqual(first.count, 1)
+        XCTAssertEqual(first[0].text, "真香")
+
+        let fallback = try await service.fetchComments(apiBase: "https://danmu.example/token123", episodeId: 9001)
+        XCTAssertEqual(fallback.count, 1)
+        XCTAssertEqual(fallback[0].text, "真香")
+    }
+}

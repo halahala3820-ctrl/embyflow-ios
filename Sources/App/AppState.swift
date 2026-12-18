@@ -1,0 +1,252 @@
+import Foundation
+import Observation
+import UIKit
+import EmbyCore
+
+public struct PlaybackRequest: Identifiable, Hashable, Sendable {
+    public let id = UUID()
+    public let item: MediaItem
+    public let preferredMediaSourceId: String?
+    public let queue: [MediaItem]
+    public let startIndex: Int
+
+    public init(item: MediaItem, preferredMediaSourceId: String? = nil, queue: [MediaItem] = [], startIndex: Int = 0) {
+        self.item = item
+        self.preferredMediaSourceId = preferredMediaSourceId
+        self.queue = queue.isEmpty ? [item] : queue
+        self.startIndex = startIndex
+    }
+}
+
+public enum PreferredPlayerEngine: String, Codable, CaseIterable, Identifiable, Sendable {
+    case auto = "自动（MP4用系统 / MKV用增强内核）"
+    case avPlayer = "AVPlayer（省电 · 原生画中画）"
+    case ksPlayer = "KSPlayer / libmpv（4K MKV · ASS 字幕）"
+
+    public var id: String { rawValue }
+}
+
+@MainActor
+@Observable
+public final class AppState {
+    public var servers: [ServerProfile] = []
+    public var activeServerId: UUID?
+    public var views: [MediaItem] = []
+
+    public var preferredEngine: PreferredPlayerEngine = .auto
+    public var videoCacheLimitGB: Double = 2.0
+    public var preferLocalCacheProxy: Bool = true
+    public var autoSkipIntro: Bool = false
+
+    public var danmakuAPIURL: String = ""
+    public var danmakuStyle: DanmakuStyle = DanmakuStyle()
+    public var danmakuSeasonPicks: [String: DanmakuSeasonPick] = [:]
+
+    /// Preferred audio & subtitle languages carried over automatically across episodes.
+    public var preferredAudioLanguage: String?
+    public var preferredSubtitleLanguage: String?
+
+    public var activePlayback: PlaybackRequest?
+    public var showLoginSheet: Bool = false
+    public var toastMessage: String?
+
+    /// Remote debugging server for Windows users without a MacBook.
+    public var lanDebugEnabled: Bool = false
+    public var lanDebugURL: String?
+
+    public let client: EmbyClient
+    public let snapshots: SnapshotStore
+    public let danmakuService: DanmakuService
+    public let streamProxy: LocalStreamProxy
+    public let debugServer: LANDebugServer
+
+    private let defaultsKey = "embyflow.config.v1"
+
+    public init() {
+        let deviceName = UIDevice.current.name
+        self.client = EmbyClient(deviceName: deviceName, diagnostics: .shared)
+
+        let cachesDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
+        self.snapshots = SnapshotStore(directory: cachesDir.appendingPathComponent("snapshots"))
+        self.danmakuService = DanmakuService(cacheDirectory: cachesDir.appendingPathComponent("danmaku"))
+        self.streamProxy = LocalStreamProxy(cacheDirectory: cachesDir.appendingPathComponent("video_chunks"))
+        self.debugServer = LANDebugServer(diagnostics: .shared)
+
+        loadPersistedState()
+        Task {
+            await streamProxy.start()
+            await streamProxy.updateMaxCacheBytes(UInt64(videoCacheLimitGB * 1_073_741_824.0))
+        }
+    }
+
+    public var activeServer: ServerProfile? {
+        if let activeServerId, let found = servers.first(where: { $0.id == activeServerId }) {
+            return found
+        }
+        return servers.first
+    }
+
+    public var activeToken: String? {
+        guard let id = activeServer?.id else { return nil }
+        return KeychainTokenStore.shared.readToken(for: id)
+    }
+
+    public var isSignedIn: Bool {
+        guard let server = activeServer, server.isLoggedIn, let token = activeToken, !token.isEmpty else {
+            return false
+        }
+        return true
+    }
+
+    public func saveLogin(profile: ServerProfile, token: String) {
+        KeychainTokenStore.shared.saveToken(token, for: profile.id)
+        if let idx = servers.firstIndex(where: { $0.id == profile.id }) {
+            servers[idx] = profile
+        } else {
+            servers.append(profile)
+        }
+        activeServerId = profile.id
+        showLoginSheet = false
+        persistState()
+        Task { await DiagnosticHub.shared.log(.info, category: "Auth", "已登录服务器 \(profile.name)（\(profile.activeBaseURL)）") }
+    }
+
+    public func switchServer(to id: UUID) {
+        guard servers.contains(where: { $0.id == id }) else { return }
+        activeServerId = id
+        views = []
+        persistState()
+    }
+
+    public func switchRoute(serverId: UUID, routeIndex: Int) {
+        guard let idx = servers.firstIndex(where: { $0.id == serverId }),
+              routeIndex >= 0, routeIndex < servers[idx].routes.count else { return }
+        servers[idx].activeRouteIndex = routeIndex
+        persistState()
+        showToast("已切换线路：\(servers[idx].activeBaseURL)")
+    }
+
+    public func updateRoutes(serverId: UUID, routes: [String]) {
+        guard let idx = servers.firstIndex(where: { $0.id == serverId }) else { return }
+        let normalized = routes.map { URLNormalizer.normalizeBaseURL($0) }.filter { !$0.isEmpty }
+        guard !normalized.isEmpty else { return }
+        servers[idx].routes = normalized
+        servers[idx].activeRouteIndex = min(servers[idx].activeRouteIndex, normalized.count - 1)
+        persistState()
+    }
+
+    public func removeServer(id: UUID) {
+        KeychainTokenStore.shared.deleteToken(for: id)
+        servers.removeAll { $0.id == id }
+        if activeServerId == id {
+            activeServerId = servers.first?.id
+        }
+        persistState()
+    }
+
+    public func handleUnauthorized() {
+        if let id = activeServer?.id {
+            KeychainTokenStore.shared.deleteToken(for: id)
+        }
+        showToast("登录状态已过期，请重新登录")
+        showLoginSheet = true
+    }
+
+    public func toggleLANDebug(_ enabled: Bool) {
+        lanDebugEnabled = enabled
+        Task {
+            if enabled {
+                let url = await debugServer.start()
+                await MainActor.run {
+                    self.lanDebugURL = url
+                    if let url {
+                        self.showToast("局域网调试台已开启：\(url)")
+                    }
+                }
+            } else {
+                await debugServer.stop()
+                await MainActor.run {
+                    self.lanDebugURL = nil
+                }
+            }
+        }
+    }
+
+    public func showToast(_ text: String) {
+        toastMessage = text
+        Task {
+            try? await Task.sleep(nanoseconds: 2_800_000_000)
+            if self.toastMessage == text {
+                self.toastMessage = nil
+            }
+        }
+    }
+
+    public func persistState() {
+        struct Persisted: Codable {
+            let servers: [ServerProfile]
+            let activeServerId: UUID?
+            let preferredEngine: PreferredPlayerEngine
+            let videoCacheLimitGB: Double
+            let preferLocalCacheProxy: Bool
+            let autoSkipIntro: Bool
+            let danmakuAPIURL: String
+            let danmakuStyle: DanmakuStyle
+            let danmakuSeasonPicks: [String: DanmakuSeasonPick]
+            let preferredAudioLanguage: String?
+            let preferredSubtitleLanguage: String?
+        }
+
+        let model = Persisted(
+            servers: servers,
+            activeServerId: activeServerId,
+            preferredEngine: preferredEngine,
+            videoCacheLimitGB: videoCacheLimitGB,
+            preferLocalCacheProxy: preferLocalCacheProxy,
+            autoSkipIntro: autoSkipIntro,
+            danmakuAPIURL: danmakuAPIURL,
+            danmakuStyle: danmakuStyle,
+            danmakuSeasonPicks: danmakuSeasonPicks,
+            preferredAudioLanguage: preferredAudioLanguage,
+            preferredSubtitleLanguage: preferredSubtitleLanguage
+        )
+        if let data = try? JSONEncoder().encode(model) {
+            UserDefaults.standard.set(data, forKey: defaultsKey)
+        }
+        Task {
+            await streamProxy.updateMaxCacheBytes(UInt64(videoCacheLimitGB * 1_073_741_824.0))
+        }
+    }
+
+    private func loadPersistedState() {
+        struct Persisted: Codable {
+            let servers: [ServerProfile]
+            let activeServerId: UUID?
+            let preferredEngine: PreferredPlayerEngine
+            let videoCacheLimitGB: Double
+            let preferLocalCacheProxy: Bool
+            let autoSkipIntro: Bool
+            let danmakuAPIURL: String
+            let danmakuStyle: DanmakuStyle
+            let danmakuSeasonPicks: [String: DanmakuSeasonPick]
+            let preferredAudioLanguage: String?
+            let preferredSubtitleLanguage: String?
+        }
+
+        guard let data = UserDefaults.standard.data(forKey: defaultsKey),
+              let model = try? JSONDecoder().decode(Persisted.self, from: data) else {
+            return
+        }
+        self.servers = model.servers
+        self.activeServerId = model.activeServerId
+        self.preferredEngine = model.preferredEngine
+        self.videoCacheLimitGB = model.videoCacheLimitGB
+        self.preferLocalCacheProxy = model.preferLocalCacheProxy
+        self.autoSkipIntro = model.autoSkipIntro
+        self.danmakuAPIURL = model.danmakuAPIURL
+        self.danmakuStyle = model.danmakuStyle
+        self.danmakuSeasonPicks = model.danmakuSeasonPicks
+        self.preferredAudioLanguage = model.preferredAudioLanguage
+        self.preferredSubtitleLanguage = model.preferredSubtitleLanguage
+    }
+}

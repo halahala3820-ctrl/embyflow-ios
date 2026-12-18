@@ -1,0 +1,43 @@
+disabled_rules:
+  - trailing_comma
+  - identifier_name
+  - line_length
+  - nesting
+
+opt_in_rules:
+  - empty_count
+  - force_unwrapping
+  - private_action
+  - sorted_first_last
+
+included:
+  - Packages/EmbyCore/Sources
+  - Sources
+
+excluded:
+  - .build
+  - build
+  - Packages/EmbyCore/.build
+
+force_cast: warning
+force_try: warning
+force_unwrapping: warning
+
+function_body_length:
+  warning: 90
+  error: 160
+
+type_body_length:
+  warning: 450
+  error: 800
+
+file_length:
+  warning: 700
+  error: 1200
+
+custom_rules:
+  no_hardcoded_emby_secret:
+    name: "No Hardcoded Emby Credentials"
+    regex: '(?i)(Pw"\s*:\s*"[^"]{3,}|X-Emby-Token"\s*:\s*"[A-Za-z0-9]{16,})'
+    message: "严禁在源码中硬编码密码或 Emby Token，请使用 Keychain 或环境变量。"
+    severity: error

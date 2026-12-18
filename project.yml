@@ -1,0 +1,83 @@
+name: EmbyFlow
+options:
+  bundleIdPrefix: com.embyflow
+  deploymentTarget:
+    iOS: "17.0"
+  xcodeVersion: "16.2"
+  createIntermediateGroups: true
+
+packages:
+  EmbyCore:
+    path: Packages/EmbyCore
+  # 如需启用 KSPlayer / libmpv（完整 MKV / 蓝光原盘 / ASS 特效字幕 / 杜比视界 Tone Mapping），
+  # 取消下方两行注释，并在下方 dependencies 中加入 "- package: KSPlayer"：
+  # KSPlayer:
+  #   url: https://github.com/kingslay/KSPlayer.git
+  #   branch: main
+
+targets:
+  EmbyFlow:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: Sources
+    dependencies:
+      - package: EmbyCore
+      # - package: KSPlayer
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.embyflow.ios
+        PRODUCT_NAME: EmbyFlow
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1,2" # 1 = iPhone, 2 = iPad
+        SUPPORTS_MACCATALYST: NO
+        GENERATE_INFOPLIST_FILE: NO
+    info:
+      path: Resources/Info.plist
+      properties:
+        CFBundleDisplayName: EmbyFlow
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UIRequiresFullScreen: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        NSLocalNetworkUsageDescription: "用于在本地 127.0.0.1 缓存视频分块，以及开启局域网 Web 调试台供电脑浏览器查看脱敏诊断日志。"
+        UIBackgroundModes:
+          - audio
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+          NSAllowsArbitraryLoads: false
+
+  EmbyFlowUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: UITests
+    dependencies:
+      - target: EmbyFlow
+    settings:
+      base:
+        SWIFT_VERSION: "5.0"
+        GENERATE_INFOPLIST_FILE: YES
+
+schemes:
+  EmbyFlow:
+    build:
+      targets:
+        EmbyFlow: all
+        EmbyFlowUITests: [test]
+    test:
+      targets:
+        - EmbyFlowUITests

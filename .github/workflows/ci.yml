@@ -1,0 +1,47 @@
+name: Core CI (Fast Swift 6 Tests & Hygiene)
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  embycore-tests:
+    name: EmbyCore Swift 6 Unit Tests
+    runs-on: ubuntu-24.04
+    container:
+      image: swift:6.0-noble
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Locate EmbyCore
+        id: root
+        run: |
+          if [ -f "Packages/EmbyCore/Package.swift" ]; then
+            echo "dir=." >> $GITHUB_OUTPUT
+          elif [ -f "emby-ios/Packages/EmbyCore/Package.swift" ]; then
+            echo "dir=emby-ios" >> $GITHUB_OUTPUT
+          else
+            echo "EmbyCore not found" >&2
+            exit 1
+          fi
+
+      - name: Run swift test
+        working-directory: ${{ steps.root.outputs.dir }}/Packages/EmbyCore
+        run: swift test --enable-code-coverage
+
+  repo-hygiene:
+    name: Secret Scan & Project Integrity
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run hygiene gate
+        run: |
+          if [ -f "tools/check-all.mjs" ]; then
+            node tools/check-all.mjs --skip-swift
+          elif [ -f "emby-ios/tools/check-all.mjs" ]; then
+            node emby-ios/tools/check-all.mjs --skip-swift
+          fi
