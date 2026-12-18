@@ -174,6 +174,8 @@ public struct ItemDetailView: View {
             } label: {
                 Label(playButtonTitle(for: item), systemImage: "play.fill")
                     .font(.headline)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
                     .frame(maxWidth: fullWidthPlay ? .infinity : 220)
                     .padding(.vertical, 12)
             }

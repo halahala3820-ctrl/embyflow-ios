@@ -130,6 +130,7 @@ public struct RootShellView: View {
                 }
             }
             .navigationTitle(appState.activeServer?.name ?? "EmbyFlow")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     RouteQuickMenu()

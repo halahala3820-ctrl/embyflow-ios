@@ -113,10 +113,10 @@ public enum DemoFixtures {
     """)
 
     public static let danmakuSamples: [DanmakuComment] = [
-        DanmakuComment(id: "d1", time: 1.0, mode: .scroll, colorRGB: 0xFFFFFF, text: "4K 杜比视界太震撼了！", repeatCount: 3),
-        DanmakuComment(id: "d2", time: 1.5, mode: .top, colorRGB: 0x38BDF8, text: "MPVKit 硬件解码丝滑 120Hz"),
-        DanmakuComment(id: "d3", time: 2.0, mode: .scroll, colorRGB: 0xFACC15, text: "前方高能名场面预警"),
-        DanmakuComment(id: "d4", time: 2.3, mode: .scroll, colorRGB: 0xFFFFFF, text: "不要温和地走进那个良夜")
+        DanmakuComment(id: "d1", time: 3117.5, mode: .scroll, colorRGB: 0xFFFFFF, text: "4K 杜比视界太震撼了！", repeatCount: 3),
+        DanmakuComment(id: "d2", time: 3118.4, mode: .top, colorRGB: 0x38BDF8, text: "MPVKit 硬件解码丝滑 120Hz"),
+        DanmakuComment(id: "d3", time: 3119.0, mode: .scroll, colorRGB: 0xFACC15, text: "前方高能名场面预警"),
+        DanmakuComment(id: "d4", time: 3119.4, mode: .scroll, colorRGB: 0xFFFFFF, text: "不要温和地走进那个良夜")
     ]
 
     private static func decodeJSON<T: Decodable>(_ raw: String) -> T {

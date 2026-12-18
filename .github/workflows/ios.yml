@@ -70,31 +70,51 @@ jobs:
           zip -qry EmbyFlow-unsigned.ipa Payload
           ls -lh EmbyFlow-unsigned.ipa
 
-      - name: Capture iPhone & iPad Simulator Screenshots (Visual Debug on Windows)
+      - name: Capture iPhone 14, iPhone 16 Pro & iPad Pro Simulator Screenshots
         if: ${{ github.event.inputs.capture_screenshots != 'false' }}
         working-directory: ${{ steps.root.outputs.dir }}
         run: |
           mkdir -p build/screenshots/png
-          IPHONE_ID=$(xcrun simctl list devices available | grep -m 1 "iPhone 16" | sed -E 's/.*\(([A-F0-9-]+)\).*/\1/')
-          IPAD_ID=$(xcrun simctl list devices available | grep -m 1 "iPad Pro" | sed -E 's/.*\(([A-F0-9-]+)\).*/\1/')
-          if [ -n "$IPHONE_ID" ]; then
-            xcodebuild test \
+          RUNTIME_ID=$(xcrun simctl list runtimes available -j | python3 -c "import sys,json; r=[x for x in json.load(sys.stdin)['runtimes'] if x.get('isAvailable') and 'iOS' in x.get('name','')]; print(r[-1]['identifier'] if r else '')")
+          IPHONE14_ID=$(xcrun simctl list devices available | grep -m 1 "iPhone 14 (" | sed -E 's/.*\(([A-F0-9-]+)\).*/\1/' || true)
+          if [ -z "$IPHONE14_ID" ] && [ -n "$RUNTIME_ID" ]; then
+            IPHONE14_ID=$(xcrun simctl create "EmbyFlow iPhone 14" "com.apple.CoreSimulator.SimDeviceType.iPhone-14" "$RUNTIME_ID" 2>/dev/null || true)
+          fi
+          IPHONE16_ID=$(xcrun simctl list devices available | grep -m 1 "iPhone 16" | sed -E 's/.*\(([A-F0-9-]+)\).*/\1/' || true)
+          IPAD_ID=$(xcrun simctl list devices available | grep -m 1 "iPad Pro" | sed -E 's/.*\(([A-F0-9-]+)\).*/\1/' || true)
+
+          echo "Simulator targets -> iPhone14=$IPHONE14_ID iPhone16=$IPHONE16_ID iPad=$IPAD_ID"
+
+          xcodebuild build-for-testing \
+            -project EmbyFlow.xcodeproj \
+            -scheme EmbyFlow \
+            -destination "generic/platform=iOS Simulator" \
+            -derivedDataPath build/SimDerivedData
+
+          run_device_suite() {
+            LABEL="$1"
+            DEV_ID="$2"
+            if [ -z "$DEV_ID" ]; then
+              echo "Skipping $LABEL (no matching simulator)"
+              return 0
+            fi
+            echo "=== Running XCUITest on $LABEL ($DEV_ID) ==="
+            xcodebuild test-without-building \
               -project EmbyFlow.xcodeproj \
               -scheme EmbyFlow \
-              -destination "id=$IPHONE_ID" \
-              -resultBundlePath build/screenshots/iPhone.xcresult
-            mkdir -p build/screenshots/png/iPhone
-            xcrun xcresulttool export attachments --path build/screenshots/iPhone.xcresult --output-path build/screenshots/png/iPhone || true
-          fi
-          if [ -n "$IPAD_ID" ]; then
-            xcodebuild test \
-              -project EmbyFlow.xcodeproj \
-              -scheme EmbyFlow \
-              -destination "id=$IPAD_ID" \
-              -resultBundlePath build/screenshots/iPad.xcresult
-            mkdir -p build/screenshots/png/iPad
-            xcrun xcresulttool export attachments --path build/screenshots/iPad.xcresult --output-path build/screenshots/png/iPad || true
-          fi
+              -destination "id=$DEV_ID" \
+              -derivedDataPath build/SimDerivedData \
+              -resultBundlePath "build/screenshots/${LABEL}.xcresult"
+            mkdir -p "build/screenshots/png/${LABEL}"
+            xcrun xcresulttool export attachments \
+              --path "build/screenshots/${LABEL}.xcresult" \
+              --output-path "build/screenshots/png/${LABEL}" || true
+          }
+
+          run_device_suite "iPhone14" "$IPHONE14_ID"
+          run_device_suite "iPhone16Pro" "$IPHONE16_ID"
+          run_device_suite "iPadPro" "$IPAD_ID"
+
           find build/screenshots/png -type f -ls
 
       - name: Upload unsigned IPA artifact

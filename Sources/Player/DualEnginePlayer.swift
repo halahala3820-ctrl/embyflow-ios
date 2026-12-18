@@ -72,6 +72,14 @@ public final class DualEngineController {
 
     public init() {}
 
+    /// Sets deterministic timeline values for offline UI verification mode.
+    public func setDemoPreviewState(currentTime: Double, duration: Double) {
+        self.duration = max(1, duration)
+        self.currentTime = max(0, min(self.duration, currentTime))
+        self.isPlaying = false
+        self.isBuffering = false
+    }
+
     public func load(
         url: URL,
         engine: ActivePlaybackEngine,

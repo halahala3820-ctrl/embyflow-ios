@@ -132,8 +132,10 @@ public struct HomeView: View {
             ItemDetailView(itemId: itemId)
         }
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                RouteQuickMenu()
+            if sizeClass != .regular {
+                ToolbarItem(placement: .topBarLeading) {
+                    RouteQuickMenu()
+                }
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {

@@ -76,13 +76,13 @@ public struct SettingsView: View {
             }
 
             // MARK: Playback & Local Proxy
-            Section("播放与本地缓存代理") {
+            Section {
                 LabeledContent("增强解码内核", value: DualEngineController.isMPVAvailable ? "MPVKit (libmpv · HDR/DV 已就绪)" : "仅系统 AVPlayer")
 
                 Picker("播放内核策略", selection: $state.preferredEngine) {
-                    ForEach(PlaybackEnginePreference.allCases) { engine in
-                        Text(engine.rawValue).tag(engine)
-                    }
+                    Text("自动（推荐）").tag(PlaybackEnginePreference.auto)
+                    Text("MPVKit 硬解").tag(PlaybackEnginePreference.mpvKit)
+                    Text("系统 AVPlayer").tag(PlaybackEnginePreference.avPlayer)
                 }
                 .onChange(of: appState.preferredEngine) { _, _ in appState.persistState() }
 
@@ -103,6 +103,10 @@ public struct SettingsView: View {
                         appState.persistState()
                     }
                 }
+            } header: {
+                Text("播放与本地缓存代理")
+            } footer: {
+                Text("自动策略：MKV / HDR / 杜比视界与 EAC3/ASS 优先使用 MPVKit 硬解；原生 MP4 / HLS 优先使用系统 AVPlayer（支持画中画与 AirPlay）。")
             }
 
             // MARK: Danmaku (/api/v2)

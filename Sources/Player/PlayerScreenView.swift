@@ -132,7 +132,7 @@ public struct PlayerScreenView: View {
                 }
             }
 
-            if showControls && !isLocked {
+            if showControls && !isLocked && !showSidePanel {
                 controlsOverlay
             }
 
@@ -521,8 +521,15 @@ public struct PlayerScreenView: View {
 
     private var sideDrawerOverlay: some View {
         @Bindable var state = appState
-        return HStack {
-            Spacer()
+        return HStack(spacing: 0) {
+            Color.black.opacity(0.28)
+                .ignoresSafeArea()
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        showSidePanel = false
+                    }
+                }
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
                     Picker("面板", selection: $sidePanelTab) {
@@ -691,7 +698,10 @@ public struct PlayerScreenView: View {
             statusBanner = "MPVKit 硬解 · 分块代理 · 4K Dolby Vision HEVC"
             danmakuComments = DemoFixtures.danmakuSamples
             danmakuStatusText = "星际穿越 · \(danmakuComments.count) 条"
-            controller.seek(to: 2.2)
+            controller.setDemoPreviewState(
+                currentTime: item.userData?.resumeSeconds ?? 3120,
+                duration: max(item.runtimeSeconds, 10140)
+            )
             showControls = true
             return
         }
