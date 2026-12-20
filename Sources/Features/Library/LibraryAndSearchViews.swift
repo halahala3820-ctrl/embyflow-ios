@@ -30,7 +30,7 @@ public struct LibrariesOverviewView: View {
                                 endPoint: .bottom
                             )
 
-                            Text(view.name)
+                            Text(view.localizedLibraryName)
                                 .font(.headline)
                                 .foregroundStyle(.white)
                                 .lineLimit(1)
@@ -101,7 +101,7 @@ public struct LibraryGridView: View {
                 }
             }
         }
-        .navigationTitle(totalCount > 0 ? "\(library.name) (\(totalCount))" : library.name)
+        .navigationTitle(totalCount > 0 ? "\(library.localizedLibraryName) (\(totalCount))" : library.localizedLibraryName)
         .navigationDestination(for: String.self) { itemId in
             ItemDetailView(itemId: itemId)
         }

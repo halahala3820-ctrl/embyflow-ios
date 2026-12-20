@@ -41,6 +41,12 @@ public struct ServerProfile: Codable, Identifiable, Hashable, Sendable {
         return routes[idx]
     }
 
+    /// True when the profile is currently using its Primary Route (index 0).
+    /// Content safety filtering is enforced on the primary route only; backup routes remain unrestricted.
+    public var isOnPrimaryRoute: Bool {
+        activeRouteIndex == 0
+    }
+
     public var isLoggedIn: Bool {
         !userId.isEmpty && !activeBaseURL.isEmpty
     }

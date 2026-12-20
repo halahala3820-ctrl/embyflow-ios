@@ -90,7 +90,8 @@ public actor EmbyClient {
             method: "GET",
             path: "/Users/\(profile.userId)/Views"
         )
-        return page.items.filter(\.isBrowsableLibrary)
+        let browsable = page.items.filter(\.isBrowsableLibrary)
+        return ContentFilterPolicy.filter(browsable, for: profile)
     }
 
     public func fetchHeroItems(profile: ServerProfile, token: String, limit: Int = 8) async throws -> [MediaItem] {
@@ -108,11 +109,11 @@ public actor EmbyClient {
                 ("Fields", Self.listFields)
             ]
         )
-        return page.items
+        return ContentFilterPolicy.filter(page.items, for: profile)
     }
 
     public func fetchResumeItems(profile: ServerProfile, token: String, limit: Int = 16) async throws -> ItemsPage {
-        try await request(
+        let page: ItemsPage = try await request(
             profile: profile,
             token: token,
             method: "GET",
@@ -124,10 +125,11 @@ public actor EmbyClient {
                 ("Fields", Self.listFields)
             ]
         )
+        return ContentFilterPolicy.filterPage(page, for: profile)
     }
 
     public func fetchLatestItems(profile: ServerProfile, token: String, parentId: String, limit: Int = 16) async throws -> [MediaItem] {
-        try await request(
+        let items: [MediaItem] = try await request(
             profile: profile,
             token: token,
             method: "GET",
@@ -138,6 +140,7 @@ public actor EmbyClient {
                 ("Fields", Self.listFields)
             ]
         )
+        return ContentFilterPolicy.filter(items, for: profile)
     }
 
     public func fetchLibraryItems(
@@ -163,17 +166,18 @@ public actor EmbyClient {
         if onlyUnplayed {
             query.append(("Filters", "IsUnplayed"))
         }
-        return try await request(
+        let page: ItemsPage = try await request(
             profile: profile,
             token: token,
             method: "GET",
             path: "/Users/\(profile.userId)/Items",
             query: query
         )
+        return ContentFilterPolicy.filterPage(page, for: profile)
     }
 
     public func fetchFavorites(profile: ServerProfile, token: String, limit: Int = 60) async throws -> ItemsPage {
-        try await request(
+        let page: ItemsPage = try await request(
             profile: profile,
             token: token,
             method: "GET",
@@ -188,10 +192,11 @@ public actor EmbyClient {
                 ("Fields", Self.listFields)
             ]
         )
+        return ContentFilterPolicy.filterPage(page, for: profile)
     }
 
     public func searchItems(profile: ServerProfile, token: String, queryTerm: String, limit: Int = 40) async throws -> ItemsPage {
-        try await request(
+        let page: ItemsPage = try await request(
             profile: profile,
             token: token,
             method: "GET",
@@ -204,6 +209,7 @@ public actor EmbyClient {
                 ("Fields", Self.listFields)
             ]
         )
+        return ContentFilterPolicy.filterPage(page, for: profile)
     }
 
     public func fetchItemDetail(profile: ServerProfile, token: String, itemId: String) async throws -> MediaItem {
@@ -257,7 +263,7 @@ public actor EmbyClient {
                 ("Fields", Self.listFields)
             ]
         )
-        return page.items
+        return ContentFilterPolicy.filter(page.items, for: profile)
     }
 
     public func fetchPersonItems(profile: ServerProfile, token: String, personId: String, limit: Int = 60) async throws -> [MediaItem] {
@@ -276,7 +282,7 @@ public actor EmbyClient {
                 ("Fields", Self.listFields)
             ]
         )
-        return page.items
+        return ContentFilterPolicy.filter(page.items, for: profile)
     }
 
     // MARK: - Playback & Progress Reporting (Standard Emby Sessions API)
@@ -451,7 +457,7 @@ public actor EmbyClient {
 
     // MARK: - Private Networking Core
 
-    private static let listFields = "Overview,ProductionYear,CommunityRating,OfficialRating,RunTimeTicks,Genres,ImageTags,BackdropImageTags,ParentBackdropImageTags,ParentBackdropItemId,UserData,MediaSources"
+    private static let listFields = "Overview,ProductionYear,CommunityRating,OfficialRating,RunTimeTicks,Genres,Tags,ImageTags,BackdropImageTags,ParentBackdropImageTags,ParentBackdropItemId,UserData,MediaSources"
     private static let detailFields = listFields + ",People,Chapters,ProviderIds,OriginalTitle"
 
     private func buildAuthHeader(deviceId: String, userId: String, token: String) -> String {

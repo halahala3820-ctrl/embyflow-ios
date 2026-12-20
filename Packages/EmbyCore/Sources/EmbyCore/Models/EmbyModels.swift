@@ -289,6 +289,7 @@ public struct MediaItem: Codable, Identifiable, Hashable, Sendable {
     public let parentIndexNumber: Int?
     public let indexNumber: Int?
     public let genres: [String]?
+    public let tags: [String]?
     public let imageTags: [String: String]?
     public let backdropImageTags: [String]?
     public let parentBackdropImageTags: [String]?
@@ -318,6 +319,7 @@ public struct MediaItem: Codable, Identifiable, Hashable, Sendable {
         case parentIndexNumber = "ParentIndexNumber"
         case indexNumber = "IndexNumber"
         case genres = "Genres"
+        case tags = "Tags"
         case imageTags = "ImageTags"
         case backdropImageTags = "BackdropImageTags"
         case parentBackdropImageTags = "ParentBackdropImageTags"
@@ -335,6 +337,11 @@ public struct MediaItem: Codable, Identifiable, Hashable, Sendable {
             return seriesName
         }
         return name
+    }
+
+    /// Natural Chinese display name for Emby media libraries (e.g. "华语剧集" -> "国产剧").
+    public var localizedLibraryName: String {
+        LibraryDisplayMapper.displayName(for: name)
     }
 
     public var episodeCode: String? {
@@ -388,6 +395,7 @@ public struct MediaItem: Codable, Identifiable, Hashable, Sendable {
             parentIndexNumber: nil,
             indexNumber: nil,
             genres: nil,
+            tags: nil,
             imageTags: nil,
             backdropImageTags: nil,
             parentBackdropImageTags: nil,

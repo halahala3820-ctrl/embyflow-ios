@@ -93,12 +93,12 @@ public struct RootShellView: View {
         }
     }
 
-    // MARK: - iPad Apple TV+ Split View Sidebar
+    // MARK: - iPad Apple TV+ Clean Split View (No cluttered 17-folder dump; channels live on Home & 片库)
 
     private var iPadShell: some View {
         NavigationSplitView {
             List(selection: $sidebarSelection) {
-                Section("发现") {
+                Section("影院") {
                     NavigationLink(value: SidebarDestination.home) {
                         Label("首页", systemImage: "play.rectangle.on.rectangle")
                     }
@@ -110,16 +110,6 @@ public struct RootShellView: View {
                     }
                     NavigationLink(value: SidebarDestination.favorites) {
                         Label("收藏", systemImage: "heart")
-                    }
-                }
-
-                if !appState.views.isEmpty {
-                    Section("全部片库") {
-                        ForEach(appState.views) { view in
-                            NavigationLink(value: SidebarDestination.library(view)) {
-                                Label(view.name, systemImage: libraryIcon(for: view.collectionType))
-                            }
-                        }
                     }
                 }
 

@@ -366,4 +366,53 @@ final class EmbyCoreTests: XCTestCase {
         let afterDelete = await reloaded.completedFileURL(forItemId: "movie-4k-1")
         XCTAssertNil(afterDelete)
     }
+
+    func testContentFilterPolicyPrimaryRouteOnlyAndNoFalsePositives() throws {
+        let json = """
+        [
+          {"Id":"ok-1","Name":"星际穿越","Type":"Movie","OfficialRating":"PG-13","Genres":["科幻","冒险"]},
+          {"Id":"ok-2","Name":"Avatar","OriginalTitle":"Avatar: The Way of Water","Type":"Movie","OfficialRating":"PG-13","Genres":["Action"]},
+          {"Id":"ok-3","Name":"奥本海默","Type":"Movie","OfficialRating":"R","Genres":["剧情","历史"]},
+          {"Id":"blk-1","Name":"某香港老片","Type":"Movie","OfficialRating":"III","Genres":["剧情"]},
+          {"Id":"blk-2","Name":"某欧美影片","Type":"Movie","OfficialRating":"NC-17","Genres":["爱情"]},
+          {"Id":"blk-3","Name":"某伦理片","Type":"Movie","Genres":["情色","伦理"]},
+          {"Id":"blk-4","Name":"日韩里番合集","Type":"CollectionFolder"},
+          {"Id":"blk-5","Name":"高清 AV 专区","Type":"CollectionFolder"},
+          {"Id":"blk-6","Name":"测试三级片","Type":"Movie","Tags":["R18","成人"]}
+        ]
+        """
+        let items = try JSONDecoder().decode([MediaItem].self, from: Data(json.utf8))
+
+        let mainProfile = ServerProfile(
+            name: "Main",
+            routes: ["https://v1.uhdnow.com", "https://v2.backup.example"],
+            activeRouteIndex: 0
+        )
+        XCTAssertTrue(mainProfile.isOnPrimaryRoute)
+        let mainFiltered = ContentFilterPolicy.filter(items, for: mainProfile)
+        XCTAssertEqual(mainFiltered.map(\.id), ["ok-1", "ok-2", "ok-3"])
+
+        let backupProfile = ServerProfile(
+            name: "Main",
+            routes: ["https://v1.uhdnow.com", "https://v2.backup.example"],
+            activeRouteIndex: 1
+        )
+        XCTAssertFalse(backupProfile.isOnPrimaryRoute)
+        let backupFiltered = ContentFilterPolicy.filter(items, for: backupProfile)
+        XCTAssertEqual(backupFiltered.count, items.count)
+    }
+
+    func testLibraryDisplayMapperNaturalChineseNames() {
+        XCTAssertEqual(LibraryDisplayMapper.displayName(for: "华语电影"), "国产电影")
+        XCTAssertEqual(LibraryDisplayMapper.displayName(for: "华语剧集"), "国产剧")
+        XCTAssertEqual(LibraryDisplayMapper.displayName(for: "欧美剧集"), "欧美剧")
+        XCTAssertEqual(LibraryDisplayMapper.displayName(for: "纪录片剧集"), "纪录片")
+        XCTAssertEqual(LibraryDisplayMapper.displayName(for: "综艺节目"), "综艺")
+        XCTAssertEqual(LibraryDisplayMapper.displayName(for: "儿童剧集"), "少儿")
+        XCTAssertEqual(LibraryDisplayMapper.displayName(for: "动漫剧集"), "番剧")
+        XCTAssertEqual(LibraryDisplayMapper.displayName(for: "国产动漫"), "国漫")
+        XCTAssertEqual(LibraryDisplayMapper.displayName(for: "日韩动漫"), "日漫")
+        XCTAssertEqual(LibraryDisplayMapper.displayName(for: "全库追新"), "热播追新")
+        XCTAssertEqual(LibraryDisplayMapper.displayName(for: "欧美电影"), "欧美电影")
+    }
 }

@@ -136,6 +136,15 @@ public struct SettingsView: View {
                             }
                             .disabled(newBackupRoute.trimmingCharacters(in: .whitespaces).isEmpty)
                         }
+
+                        Label(
+                            server.isOnPrimaryRoute
+                                ? "主线路已开启绿色片库过滤（自动屏蔽三级/成人内容）"
+                                : "当前为备选线路（不限制内容过滤）",
+                            systemImage: server.isOnPrimaryRoute ? "checkmark.shield.fill" : "shield.slash"
+                        )
+                        .font(.caption)
+                        .foregroundStyle(server.isOnPrimaryRoute ? .green : .secondary)
                     } label: {
                         HStack {
                             Label("线路管理", systemImage: "antenna.radiowaves.left.and.right")
@@ -159,7 +168,7 @@ public struct SettingsView: View {
                 .onChange(of: appState.appearanceMode) { _ in appState.persistState() }
 
                 Picker("播放引擎", selection: $appState.preferredEngine) {
-                    Text("智能模式（推荐）").tag(PlaybackEnginePreference.auto)
+                    Text("智能推荐").tag(PlaybackEnginePreference.auto)
                     Text("高清全能").tag(PlaybackEnginePreference.mpvKit)
                     Text("省电原生").tag(PlaybackEnginePreference.avPlayer)
                 }

@@ -17,6 +17,7 @@ public struct ItemDetailView: View {
     @State private var isFavorite: Bool = false
     @State private var isPlayed: Bool = false
     @State private var expandOverview: Bool = false
+    @State private var episodeGridMode: Bool = true
     @State private var isLoading: Bool = true
     @State private var errorText: String?
 
@@ -315,54 +316,75 @@ public struct ItemDetailView: View {
                 }
             }
 
-            // Seasons & Episodes (for Series)
+            // Seasons & Episodes (for Series: Chinese-friendly Number Grid + Detailed Card Switcher)
             if !seasons.isEmpty {
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 14) {
                     HStack {
-                        Text("剧集列表").font(.title3.bold())
+                        Text(episodes.isEmpty ? "选集" : "选集（共 \(episodes.count) 集）")
+                            .font(.title3.bold())
                         Spacer()
-                        Picker("选择季", selection: Binding(
-                            get: { selectedSeasonId ?? seasons.first?.id ?? "" },
-                            set: { newId in
-                                selectedSeasonId = newId
-                                Task { await loadEpisodes(seriesId: item.id, seasonId: newId) }
-                            }
-                        )) {
-                            ForEach(seasons) { season in
-                                Text(season.name).tag(season.id)
-                            }
+                        Picker("展示方式", selection: $episodeGridMode) {
+                            Image(systemName: "square.grid.3x3").tag(true)
+                            Image(systemName: "list.bullet.rectangle").tag(false)
                         }
-                        .pickerStyle(.menu)
+                        .pickerStyle(.segmented)
+                        .frame(width: 96)
                     }
 
-                    let gridCols = [GridItem(.adaptive(minimum: sizeClass == .regular ? 320 : 280), spacing: 14)]
-                    LazyVGrid(columns: gridCols, spacing: 12) {
-                        ForEach(Array(episodes.enumerated()), id: \.element.id) { idx, ep in
-                            Button {
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                appState.activePlayback = PlaybackRequest(
-                                    item: ep,
-                                    queue: episodes,
-                                    startIndex: idx
-                                )
-                            } label: {
-                                HStack(spacing: 12) {
-                                    ZStack(alignment: .bottom) {
-                                        CachedEmbyImage(
-                                            url: EmbyClient.imageURL(
-                                                baseURL: baseURL,
-                                                itemId: ep.id,
-                                                type: "Primary",
-                                                tag: ep.imageTags?["Primary"],
-                                                maxWidth: 420
-                                            )
-                                        )
-                                        .frame(width: 128, height: 72)
+                    if seasons.count > 1 {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(seasons) { season in
+                                    let isSelected = (selectedSeasonId ?? seasons.first?.id) == season.id
+                                    Button {
+                                        selectedSeasonId = season.id
+                                        Task { await loadEpisodes(seriesId: item.id, seasonId: season.id) }
+                                    } label: {
+                                        Text(season.name)
+                                            .font(.subheadline.weight(isSelected ? .semibold : .regular))
+                                            .foregroundStyle(isSelected ? .white : .primary)
+                                            .padding(.horizontal, 14)
+                                            .padding(.vertical, 7)
+                                            .background(isSelected ? AppTheme.accent : Color.secondary.opacity(0.12), in: Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
 
-                                        if let pct = ep.userData?.playedPercentage, pct > 0 {
+                    if episodeGridMode {
+                        let numCols = [GridItem(.adaptive(minimum: sizeClass == .regular ? 72 : 58), spacing: 10)]
+                        LazyVGrid(columns: numCols, spacing: 10) {
+                            ForEach(Array(episodes.enumerated()), id: \.element.id) { idx, ep in
+                                let isWatched = ep.userData?.played == true
+                                let pct = ep.userData?.playedPercentage ?? 0
+                                Button {
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    appState.activePlayback = PlaybackRequest(
+                                        item: ep,
+                                        queue: episodes,
+                                        startIndex: idx
+                                    )
+                                } label: {
+                                    ZStack(alignment: .bottom) {
+                                        VStack(spacing: 2) {
+                                            Text("\(ep.indexNumber ?? (idx + 1))")
+                                                .font(.headline.monospacedDigit())
+                                                .foregroundStyle(pct > 0 && !isWatched ? AppTheme.accent : .primary)
+                                            if isWatched {
+                                                Text("已看")
+                                                    .font(.system(size: 9, weight: .medium))
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                        }
+                                        .frame(maxWidth: .infinity)
+                                        .frame(height: 48)
+
+                                        if pct > 0 && !isWatched {
                                             GeometryReader { g in
                                                 ZStack(alignment: .leading) {
-                                                    Rectangle().fill(.black.opacity(0.35))
+                                                    Rectangle().fill(Color.primary.opacity(0.08))
                                                     Rectangle()
                                                         .fill(AppTheme.accent)
                                                         .frame(width: g.size.width * min(1, max(0, pct / 100.0)))
@@ -371,45 +393,92 @@ public struct ItemDetailView: View {
                                             .frame(height: 3)
                                         }
                                     }
-                                    .frame(width: 128, height: 72)
-                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text("\(ep.episodeCode ?? "E\(idx + 1)") · \(ep.name)")
-                                            .font(.subheadline.weight(.semibold))
-                                            .foregroundStyle(.primary)
-                                            .lineLimit(1)
-
-                                        if let overview = ep.overview, !overview.isEmpty {
-                                            Text(overview)
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
-                                                .lineLimit(2)
-                                        }
-
-                                        HStack(spacing: 6) {
-                                            if ep.runtimeSeconds > 0 {
-                                                Text(EmbyFormatter.clock(seconds: ep.runtimeSeconds))
-                                                    .font(.caption2)
-                                                    .foregroundStyle(.secondary)
-                                            }
-                                            if ep.userData?.played == true {
-                                                Text("已看完")
-                                                    .font(.caption2)
-                                                    .foregroundStyle(.green)
-                                            } else if let pct = ep.userData?.playedPercentage, pct > 0 {
-                                                Text("已看 \(Int(pct))%")
-                                                    .font(.caption2)
-                                                    .foregroundStyle(AppTheme.accent)
-                                            }
-                                        }
-                                    }
-                                    Spacer()
+                                    .background(
+                                        (pct > 0 && !isWatched ? AppTheme.accent.opacity(0.14) : Color.secondary.opacity(0.11)),
+                                        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    )
+                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                                 }
-                                .padding(8)
-                                .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
+                        }
+                    } else {
+                        let gridCols = [GridItem(.adaptive(minimum: sizeClass == .regular ? 320 : 280), spacing: 14)]
+                        LazyVGrid(columns: gridCols, spacing: 12) {
+                            ForEach(Array(episodes.enumerated()), id: \.element.id) { idx, ep in
+                                Button {
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    appState.activePlayback = PlaybackRequest(
+                                        item: ep,
+                                        queue: episodes,
+                                        startIndex: idx
+                                    )
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        ZStack(alignment: .bottom) {
+                                            CachedEmbyImage(
+                                                url: EmbyClient.imageURL(
+                                                    baseURL: baseURL,
+                                                    itemId: ep.id,
+                                                    type: "Primary",
+                                                    tag: ep.imageTags?["Primary"],
+                                                    maxWidth: 420
+                                                )
+                                            )
+                                            .frame(width: 128, height: 72)
+
+                                            if let pct = ep.userData?.playedPercentage, pct > 0 {
+                                                GeometryReader { g in
+                                                    ZStack(alignment: .leading) {
+                                                        Rectangle().fill(.black.opacity(0.35))
+                                                        Rectangle()
+                                                            .fill(AppTheme.accent)
+                                                            .frame(width: g.size.width * min(1, max(0, pct / 100.0)))
+                                                    }
+                                                }
+                                                .frame(height: 3)
+                                            }
+                                        }
+                                        .frame(width: 128, height: 72)
+                                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            Text("第 \(ep.indexNumber ?? (idx + 1)) 集 · \(ep.name)")
+                                                .font(.subheadline.weight(.semibold))
+                                                .foregroundStyle(.primary)
+                                                .lineLimit(1)
+
+                                            if let overview = ep.overview, !overview.isEmpty {
+                                                Text(overview)
+                                                    .font(.caption)
+                                                    .foregroundStyle(.secondary)
+                                                    .lineLimit(2)
+                                            }
+
+                                            HStack(spacing: 6) {
+                                                if ep.runtimeSeconds > 0 {
+                                                    Text(EmbyFormatter.clock(seconds: ep.runtimeSeconds))
+                                                        .font(.caption2)
+                                                        .foregroundStyle(.secondary)
+                                                }
+                                                if ep.userData?.played == true {
+                                                    Text("已看完")
+                                                        .font(.caption2)
+                                                        .foregroundStyle(.green)
+                                                } else if let pct = ep.userData?.playedPercentage, pct > 0 {
+                                                    Text("已看 \(Int(pct))%")
+                                                        .font(.caption2)
+                                                        .foregroundStyle(AppTheme.accent)
+                                                }
+                                            }
+                                        }
+                                        Spacer()
+                                    }
+                                    .padding(8)
+                                    .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                                }
+                                .buttonStyle(.plain)
+                            }
                         }
                     }
                 }
@@ -418,7 +487,7 @@ public struct ItemDetailView: View {
             // Cast & Crew (tappable -> PersonWorksView)
             if let people = item.people, !people.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("演职人员").font(.title3.bold())
+                    Text("主演与主创").font(.title3.bold())
                     ScrollView(.horizontal, showsIndicators: false) {
                         LazyHStack(spacing: 14) {
                             ForEach(people.prefix(18)) { person in
@@ -459,7 +528,7 @@ public struct ItemDetailView: View {
             // Similar titles
             if !similarItems.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("类似推荐").font(.title3.bold())
+                    Text("猜你喜欢").font(.title3.bold())
                     ScrollView(.horizontal, showsIndicators: false) {
                         LazyHStack(spacing: 14) {
                             ForEach(similarItems) { sim in

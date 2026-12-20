@@ -22,18 +22,25 @@ public struct HomeView: View {
     public init() {}
 
     private var baseURL: String { appState.activeServer?.activeBaseURL ?? "" }
-    private var heroHeight: CGFloat { sizeClass == .regular ? 440 : 310 }
+    private var heroHeight: CGFloat { sizeClass == .regular ? 430 : 320 }
     private var horizontalPadding: CGFloat { sizeClass == .regular ? 24 : 16 }
 
     public var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 26) {
+            LazyVStack(alignment: .leading, spacing: 24) {
+                // Chinese streaming-style top channel pill bar (精选 / 国产电影 / 国产剧 / 欧美电影 / 欧美剧...)
+                if !appState.views.isEmpty {
+                    channelBar
+                }
+
+                // Apple TV+ Minimal Cinema Hero Stage
                 if !heroItems.isEmpty {
                     heroCarousel
                 } else if isLoading {
-                    RoundedRectangle(cornerRadius: 0)
+                    RoundedRectangle(cornerRadius: sizeClass == .regular ? AppTheme.heroRadius : 0, style: .continuous)
                         .fill(Color.secondary.opacity(0.14))
                         .frame(height: heroHeight)
+                        .padding(.horizontal, sizeClass == .regular ? horizontalPadding : 0)
                 }
 
                 if let errorText, heroItems.isEmpty && appState.views.isEmpty {
@@ -48,6 +55,7 @@ public struct HomeView: View {
                     .padding(.vertical, 48)
                 }
 
+                // Continue Watching
                 if !resumeItems.isEmpty {
                     sectionHeader("继续观看", count: resumeItems.count)
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -57,7 +65,7 @@ public struct HomeView: View {
                                     WideContinueCard(
                                         item: item,
                                         baseURL: baseURL,
-                                        width: sizeClass == .regular ? 290 : 245
+                                        width: sizeClass == .regular ? 290 : 248
                                     ) {
                                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                         appState.activePlayback = PlaybackRequest(item: item)
@@ -82,51 +90,20 @@ public struct HomeView: View {
                     }
                 }
 
-                if !appState.views.isEmpty {
-                    sectionHeader("我的媒体", count: appState.views.count)
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        LazyHStack(spacing: 14) {
-                            ForEach(appState.views) { view in
-                                NavigationLink(destination: LibraryGridView(library: view)) {
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        CachedEmbyImage(
-                                            url: EmbyClient.imageURL(
-                                                baseURL: baseURL,
-                                                itemId: view.id,
-                                                type: "Primary",
-                                                tag: view.imageTags?["Primary"],
-                                                maxWidth: 480
-                                            )
-                                        )
-                                        .frame(width: sizeClass == .regular ? 220 : 176, height: sizeClass == .regular ? 124 : 99)
-                                        .clipShape(RoundedRectangle(cornerRadius: AppTheme.cardRadius, style: .continuous))
-
-                                        Text(view.name)
-                                            .font(.subheadline.weight(.medium))
-                                            .foregroundStyle(.primary)
-                                            .lineLimit(1)
-                                    }
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        .padding(.horizontal, horizontalPadding)
-                    }
-                }
-
-                // All 17+ libraries rendered with on-demand lazy loading as the user scrolls
+                // Curated per-category latest rows with natural Chinese channel names (国产电影 / 国产剧 / 欧美剧...)
                 ForEach(appState.views) { view in
                     LazyLibraryRow(
                         view: view,
                         refreshNonce: refreshNonce,
                         horizontalPadding: horizontalPadding,
-                        posterWidth: sizeClass == .regular ? 156 : 126
+                        posterWidth: sizeClass == .regular ? 156 : 124
                     )
                 }
             }
-            .padding(.bottom, 32)
+            .padding(.top, 6)
+            .padding(.bottom, 36)
         }
-        .navigationTitle("首页")
+        .navigationTitle(AppTheme.brandName)
         .navigationBarTitleDisplayMode(.inline)
         .navigationDestination(for: String.self) { itemId in
             ItemDetailView(itemId: itemId)
@@ -163,6 +140,35 @@ public struct HomeView: View {
         }
     }
 
+    // MARK: - Chinese Channel Filter Bar
+
+    private var channelBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
+                Text("精选")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    .background(AppTheme.accent, in: Capsule())
+
+                ForEach(appState.views) { view in
+                    NavigationLink(destination: LibraryGridView(library: view)) {
+                        Text(view.localizedLibraryName)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 7)
+                            .background(Color.secondary.opacity(0.12), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, horizontalPadding)
+            .padding(.vertical, 2)
+        }
+    }
+
     private func sectionHeader(_ title: String, count: Int) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             Text(title).font(.title3.bold())
@@ -171,6 +177,8 @@ public struct HomeView: View {
         }
         .padding(.horizontal, horizontalPadding)
     }
+
+    // MARK: - Apple TV+ Cinema Hero Stage
 
     private var heroCarousel: some View {
         TabView(selection: $heroIndex) {
@@ -189,22 +197,22 @@ public struct HomeView: View {
                     .clipped()
 
                     LinearGradient(
-                        colors: [.clear, .black.opacity(0.28), .black.opacity(0.84)],
+                        colors: [.clear, .black.opacity(0.22), .black.opacity(0.86)],
                         startPoint: .top,
                         endPoint: .bottom
                     )
 
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 9) {
+                        HStack(spacing: 7) {
                             if let year = item.productionYear {
-                                MediaBadgePill(String(year), highlighted: true)
+                                MediaBadgePill(String(year), style: .glassOnMedia)
                             }
                             if let rating = item.communityRating, rating > 0 {
-                                MediaBadgePill("★ \(String(format: "%.1f", rating))")
+                                MediaBadgePill("★ \(String(format: "%.1f", rating))", style: .glassOnMedia)
                             }
                             if let firstSource = item.mediaSources?.first {
                                 ForEach(firstSource.specBadges.prefix(3), id: \.self) { badge in
-                                    MediaBadgePill(badge)
+                                    MediaBadgePill(badge, style: .glassOnMedia)
                                 }
                             }
                         }
@@ -218,22 +226,11 @@ public struct HomeView: View {
                             Text(overview)
                                 .font(.footnote)
                                 .foregroundStyle(.white.opacity(0.86))
-                                .lineLimit(sizeClass == .regular ? 3 : 2)
-                                .frame(maxWidth: 640, alignment: .leading)
+                                .lineLimit(sizeClass == .regular ? 2 : 2)
+                                .frame(maxWidth: 620, alignment: .leading)
                         }
 
                         HStack(spacing: 12) {
-                            NavigationLink(value: item.id) {
-                                Label("查看详情", systemImage: "info.circle.fill")
-                                    .font(.subheadline.weight(.semibold))
-                                    .padding(.horizontal, 16)
-                                    .padding(.vertical, 9)
-                                    .background(.white, in: Capsule())
-                                    .foregroundStyle(.black)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("hero_detail_button")
-
                             if item.isPlayable {
                                 Button {
                                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
@@ -241,24 +238,43 @@ public struct HomeView: View {
                                 } label: {
                                     Label("立即播放", systemImage: "play.fill")
                                         .font(.subheadline.weight(.semibold))
-                                        .padding(.horizontal, 16)
-                                        .padding(.vertical, 9)
-                                        .background(.ultraThinMaterial, in: Capsule())
-                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 18)
+                                        .padding(.vertical, 10)
+                                        .background(.white, in: Capsule())
+                                        .foregroundStyle(.black)
                                 }
                                 .buttonStyle(.plain)
                             }
+
+                            NavigationLink(value: item.id) {
+                                Label("查看详情", systemImage: "info.circle")
+                                    .font(.subheadline.weight(.semibold))
+                                    .padding(.horizontal, 16)
+                                    .padding(.vertical, 10)
+                                    .background(.ultraThinMaterial, in: Capsule())
+                                    .overlay(Capsule().strokeBorder(.white.opacity(0.25), lineWidth: 0.6))
+                                    .foregroundStyle(.white)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("hero_detail_button")
                         }
                         .padding(.top, 4)
                     }
-                    .padding(horizontalPadding)
-                    .padding(.bottom, 26)
+                    .padding(sizeClass == .regular ? 26 : 18)
+                    .padding(.bottom, 22)
                 }
+                .clipShape(RoundedRectangle(cornerRadius: sizeClass == .regular ? AppTheme.heroRadius : 16, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: sizeClass == .regular ? AppTheme.heroRadius : 16, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+                )
+                .shadow(color: .black.opacity(0.20), radius: 12, x: 0, y: 6)
+                .padding(.horizontal, horizontalPadding)
                 .tag(idx)
             }
         }
         .tabViewStyle(.page(indexDisplayMode: .automatic))
-        .frame(height: heroHeight)
+        .frame(height: heroHeight + 12)
     }
 
     private func loadWithSWR() async {
@@ -269,11 +285,11 @@ public struct HomeView: View {
             return
         }
         guard let server = appState.activeServer else { return }
-        let snapKey = "home_base_\(server.id.uuidString)"
+        let snapKey = "home_base_\(server.id.uuidString)_r\(server.activeRouteIndex)"
         if let cached = await appState.snapshots.read(HomeBaseSnapshot.self, key: snapKey) {
-            heroItems = cached.hero
-            appState.views = cached.views
-            resumeItems = cached.resume
+            heroItems = ContentFilterPolicy.filter(cached.hero, for: server)
+            appState.views = ContentFilterPolicy.filter(cached.views, for: server)
+            resumeItems = ContentFilterPolicy.filter(cached.resume, for: server)
         }
         await refreshHome(forceHero: heroItems.isEmpty)
     }
@@ -300,7 +316,7 @@ public struct HomeView: View {
 
             await appState.snapshots.write(
                 HomeBaseSnapshot(hero: heroItems, views: views, resume: resumeItems),
-                key: "home_base_\(server.id.uuidString)"
+                key: "home_base_\(server.id.uuidString)_r\(server.activeRouteIndex)"
             )
         } catch EmbyError.unauthorized {
             appState.handleUnauthorized()
@@ -328,7 +344,7 @@ public struct HomeView: View {
     }
 }
 
-/// On-demand lazy row for each Emby library (prevents firing 17 simultaneous requests at launch).
+/// On-demand lazy row for each localized library (prevents firing 17 simultaneous requests at launch).
 private struct LazyLibraryRow: View {
     @EnvironmentObject private var appState: AppState
 
@@ -345,11 +361,20 @@ private struct LazyLibraryRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("最新 · \(view.name)")
+                Text("\(view.localizedLibraryName) · 最近更新")
                     .font(.title3.bold())
                 Spacer()
-                NavigationLink("全部", destination: LibraryGridView(library: view))
+                NavigationLink {
+                    LibraryGridView(library: view)
+                } label: {
+                    HStack(spacing: 3) {
+                        Text("全部")
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                    }
                     .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                }
             }
             .padding(.horizontal, horizontalPadding)
 
@@ -362,8 +387,8 @@ private struct LazyLibraryRow: View {
                                     .fill(Color.secondary.opacity(0.14))
                                     .frame(width: posterWidth, height: posterWidth / AppTheme.posterAspect)
                                 RoundedRectangle(cornerRadius: 4)
-                                    .fill(Color.secondary.opacity(0.12))
-                                    .frame(width: posterWidth * 0.75, height: 12)
+                                    .fill(Color.secondary.opacity(0.14))
+                                    .frame(width: posterWidth * 0.72, height: 12)
                             }
                         }
                     } else {
@@ -378,7 +403,7 @@ private struct LazyLibraryRow: View {
                 .padding(.horizontal, horizontalPadding)
             }
         }
-        .task(id: "\(view.id)-\(refreshNonce)") {
+        .task(id: "\(view.id)-\(refreshNonce)-\(appState.activeServer?.activeRouteIndex ?? 0)") {
             await loadRow()
         }
     }
@@ -389,13 +414,14 @@ private struct LazyLibraryRow: View {
             return
         }
         guard let server = appState.activeServer, let token = appState.activeToken else { return }
-        let snapKey = "latest_\(server.id.uuidString)_\(view.id)"
+        let snapKey = "row_\(server.id.uuidString)_r\(server.activeRouteIndex)_\(view.id)"
         if items.isEmpty, let cached = await appState.snapshots.read([MediaItem].self, key: snapKey) {
-            items = cached
+            items = ContentFilterPolicy.filter(cached, for: server)
         }
         isLoading = items.isEmpty
         defer { isLoading = false }
-        if let fresh = try? await appState.client.fetchLatestItems(profile: server, token: token, parentId: view.id, limit: 14) {
+        if let fresh = try? await appState.client.fetchLatestItems(profile: server, token: token, parentId: view.id, limit: 16),
+           !fresh.isEmpty {
             items = fresh
             await appState.snapshots.write(fresh, key: snapKey)
         }
