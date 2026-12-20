@@ -1,7 +1,24 @@
 import Foundation
 import Combine
+import SwiftUI
 import UIKit
 import EmbyCore
+
+public enum AppAppearanceMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case system = "跟随系统"
+    case dark = "深色影院"
+    case light = "清爽浅色"
+
+    public var id: String { rawValue }
+
+    public var colorScheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .dark: return .dark
+        case .light: return .light
+        }
+    }
+}
 
 public struct PlaybackRequest: Identifiable, Hashable, Sendable {
     public let id = UUID()
@@ -24,6 +41,7 @@ public final class AppState: ObservableObject {
     @Published public var activeServerId: UUID?
     @Published public var views: [MediaItem] = []
 
+    @Published public var appearanceMode: AppAppearanceMode = .system
     @Published public var preferredEngine: PlaybackEnginePreference = .auto
     @Published public var videoCacheLimitGB: Double = 2.0
     @Published public var preferLocalCacheProxy: Bool = true
@@ -234,6 +252,7 @@ public final class AppState: ObservableObject {
             let preferredSubtitleLanguage: String?
             let subtitlesDisabled: Bool?
             let searchHistory: [String]?
+            let appearanceMode: AppAppearanceMode?
         }
 
         let model = Persisted(
@@ -249,7 +268,8 @@ public final class AppState: ObservableObject {
             preferredAudioLanguage: preferredAudioLanguage,
             preferredSubtitleLanguage: preferredSubtitleLanguage,
             subtitlesDisabled: subtitlesDisabled,
-            searchHistory: searchHistory
+            searchHistory: searchHistory,
+            appearanceMode: appearanceMode
         )
         if let data = try? JSONEncoder().encode(model) {
             UserDefaults.standard.set(data, forKey: defaultsKey)
@@ -274,6 +294,7 @@ public final class AppState: ObservableObject {
             let preferredSubtitleLanguage: String?
             let subtitlesDisabled: Bool?
             let searchHistory: [String]?
+            let appearanceMode: AppAppearanceMode?
         }
 
         guard let data = UserDefaults.standard.data(forKey: defaultsKey),
@@ -293,5 +314,6 @@ public final class AppState: ObservableObject {
         self.preferredSubtitleLanguage = model.preferredSubtitleLanguage
         self.subtitlesDisabled = model.subtitlesDisabled ?? false
         self.searchHistory = model.searchHistory ?? []
+        self.appearanceMode = model.appearanceMode ?? .system
     }
 }

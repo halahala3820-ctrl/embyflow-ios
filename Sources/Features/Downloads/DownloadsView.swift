@@ -10,9 +10,9 @@ public struct DownloadsView: View {
         List {
             if appState.downloads.records.isEmpty {
                 EmbyEmptyStateView(
-                    "暂无离线缓存",
+                    "暂无离线下载",
                     systemImage: "arrow.down.circle",
-                    description: "在影片或剧集详情页点击下载按钮，即可离线观看 4K 片源（不占用 iCloud 备份空间）"
+                    description: "在影片或剧集详情页点击下载按钮，即可离线观看高清片源（不占用 iCloud 备份空间）"
                 )
                 .listRowBackground(Color.clear)
             } else {
@@ -67,7 +67,7 @@ public struct DownloadsView: View {
                 }
             }
         }
-        .navigationTitle("离线缓存")
+        .navigationTitle("离线下载")
         .task {
             await appState.downloads.refresh()
         }

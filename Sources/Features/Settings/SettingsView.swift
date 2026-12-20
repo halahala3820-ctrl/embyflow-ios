@@ -1,6 +1,9 @@
 import SwiftUI
 import EmbyCore
 
+/// Personal Cinema Center ("我的"): unifies account/route card, offline downloads,
+/// viewing & appearance preferences, danmaku settings, storage governance,
+/// and neatly tucks developer diagnostics into a secondary screen.
 public struct SettingsView: View {
     @EnvironmentObject private var appState: AppState
 
@@ -11,88 +14,166 @@ public struct SettingsView: View {
     @State private var danmakuBytes: UInt64 = 0
     @State private var snapshotBytes: UInt64 = 0
     @State private var blockedWordsText: String = ""
-    @State private var showDiagnosticsSheet: Bool = false
 
     public init() {}
 
     public var body: some View {
         Form {
-            // MARK: Server & Multi-route management
+            // MARK: 1. Cinema Profile Header Card
             if let server = appState.activeServer {
-                Section("当前服务器与多线路") {
-                    LabeledContent("服务器", value: server.name)
-                    LabeledContent("登录用户", value: server.username)
+                Section {
+                    VStack(alignment: .leading, spacing: 14) {
+                        HStack(spacing: 14) {
+                            ZStack {
+                                Circle()
+                                    .fill(
+                                        LinearGradient(
+                                            colors: [AppTheme.accent, AppTheme.accent.opacity(0.65)],
+                                            startPoint: .topLeading,
+                                            endPoint: .bottomTrailing
+                                        )
+                                    )
+                                    .frame(width: 52, height: 52)
+                                Text(String(server.username.prefix(1)).uppercased())
+                                    .font(.title2.bold())
+                                    .foregroundStyle(.white)
+                            }
 
-                    ForEach(Array(server.routes.enumerated()), id: \.offset) { idx, route in
-                        Button {
-                            appState.switchRoute(serverId: server.id, routeIndex: idx)
-                        } label: {
-                            HStack {
-                                Image(systemName: idx == server.activeRouteIndex ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(idx == server.activeRouteIndex ? AppTheme.accent : .secondary)
-                                Text(route)
-                                    .font(.footnote)
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
-                                Spacer()
-                                if let lat = routeLatencies[route] {
-                                    Text(lat)
-                                        .font(.caption.monospacedDigit())
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(server.username)
+                                    .font(.title3.bold())
+                                Text(server.name)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                HStack(spacing: 5) {
+                                    Circle()
+                                        .fill(Color.green)
+                                        .frame(width: 7, height: 7)
+                                    Text(server.activeBaseURL)
+                                        .font(.caption)
                                         .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                            }
+                            Spacer()
+                        }
+
+                        HStack(spacing: 10) {
+                            Button {
+                                Task { await probeAllRoutes(server.routes) }
+                            } label: {
+                                Label("线路测速", systemImage: "speedometer")
+                                    .font(.subheadline.weight(.medium))
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.bordered)
+
+                            Button {
+                                appState.showLoginSheet = true
+                            } label: {
+                                Label("切换账号", systemImage: "person.2")
+                                    .font(.subheadline.weight(.medium))
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+            }
+
+            // MARK: 2. Downloads & Route Management
+            Section("片库与离线") {
+                NavigationLink {
+                    DownloadsView()
+                } label: {
+                    HStack {
+                        Label("离线下载", systemImage: "arrow.down.circle.fill")
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Text(appState.downloads.records.isEmpty
+                             ? "暂无下载"
+                             : "\(appState.downloads.records.count) 部 · \(EmbyFormatter.bytes(appState.downloads.totalDiskBytes))")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                if let server = appState.activeServer {
+                    DisclosureGroup {
+                        ForEach(Array(server.routes.enumerated()), id: \.offset) { idx, route in
+                            Button {
+                                appState.switchRoute(serverId: server.id, routeIndex: idx)
+                            } label: {
+                                HStack {
+                                    Image(systemName: idx == server.activeRouteIndex ? "checkmark.circle.fill" : "circle")
+                                        .foregroundStyle(idx == server.activeRouteIndex ? AppTheme.accent : .secondary)
+                                    Text(route)
+                                        .font(.footnote)
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    Spacer()
+                                    if let lat = routeLatencies[route] {
+                                        Text(lat)
+                                            .font(.caption.monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    HStack {
-                        TextField("添加备用线路（如 https://v2.uhdnow.com）", text: $newBackupRoute)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .keyboardType(.URL)
-                        Button("添加") {
-                            let added = URLNormalizer.normalizeBaseURL(newBackupRoute)
-                            if !added.isEmpty && !server.routes.contains(added) {
-                                appState.updateRoutes(serverId: server.id, routes: server.routes + [added])
-                                newBackupRoute = ""
+                        HStack {
+                            TextField("添加备用线路（如 https://v2.uhdnow.com）", text: $newBackupRoute)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .keyboardType(.URL)
+                            Button("添加") {
+                                let added = URLNormalizer.normalizeBaseURL(newBackupRoute)
+                                if !added.isEmpty && !server.routes.contains(added) {
+                                    appState.updateRoutes(serverId: server.id, routes: server.routes + [added])
+                                    newBackupRoute = ""
+                                }
                             }
+                            .disabled(newBackupRoute.trimmingCharacters(in: .whitespaces).isEmpty)
                         }
-                        .disabled(newBackupRoute.trimmingCharacters(in: .whitespaces).isEmpty)
-                    }
-
-                    Button("一键测速所有线路") {
-                        Task { await probeAllRoutes(server.routes) }
-                    }
-
-                    Button("添加新服务器 / 切换账号") {
-                        appState.showLoginSheet = true
-                    }
-
-                    Button("退出当前服务器", role: .destructive) {
-                        appState.removeServer(id: server.id)
+                    } label: {
+                        HStack {
+                            Label("线路管理", systemImage: "antenna.radiowaves.left.and.right")
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            Text("\(server.routes.count) 条线路")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
             }
 
-            // MARK: Playback & Local Proxy
+            // MARK: 3. Viewing & Appearance Preferences
             Section {
-                LabeledContent("增强解码内核", value: DualEngineController.isMPVAvailable ? "MPVKit (libmpv · HDR/DV 已就绪)" : "仅系统 AVPlayer")
+                Picker("外观主题", selection: $appState.appearanceMode) {
+                    ForEach(AppAppearanceMode.allCases) { mode in
+                        Text(mode.rawValue).tag(mode)
+                    }
+                }
+                .onChange(of: appState.appearanceMode) { _ in appState.persistState() }
 
-                Picker("播放内核策略", selection: $appState.preferredEngine) {
-                    Text("自动（推荐）").tag(PlaybackEnginePreference.auto)
-                    Text("MPVKit 硬解").tag(PlaybackEnginePreference.mpvKit)
-                    Text("系统 AVPlayer").tag(PlaybackEnginePreference.avPlayer)
+                Picker("播放引擎", selection: $appState.preferredEngine) {
+                    Text("智能模式（推荐）").tag(PlaybackEnginePreference.auto)
+                    Text("高清全能").tag(PlaybackEnginePreference.mpvKit)
+                    Text("省电原生").tag(PlaybackEnginePreference.avPlayer)
                 }
                 .onChange(of: appState.preferredEngine) { _ in appState.persistState() }
 
-                Toggle("启用 127.0.0.1 分块缓存代理", isOn: $appState.preferLocalCacheProxy)
+                Toggle("极速预加载缓存", isOn: $appState.preferLocalCacheProxy)
                     .onChange(of: appState.preferLocalCacheProxy) { _ in appState.persistState() }
 
-                Toggle("自动跳过片头（检测章节）", isOn: $appState.autoSkipIntro)
+                Toggle("自动跳过片头", isOn: $appState.autoSkipIntro)
                     .onChange(of: appState.autoSkipIntro) { _ in appState.persistState() }
 
                 VStack(alignment: .leading) {
                     HStack {
-                        Text("边播缓存上限")
+                        Text("边播缓存空间")
                         Spacer()
                         Text("\(String(format: "%.1f", appState.videoCacheLimitGB)) GB")
                             .foregroundStyle(.secondary)
@@ -102,14 +183,14 @@ public struct SettingsView: View {
                     }
                 }
             } header: {
-                Text("播放与本地缓存代理")
+                Text("观影偏好")
             } footer: {
-                Text("自动策略：MKV / HDR / 杜比视界与 EAC3/ASS 优先使用 MPVKit 硬解；原生 MP4 / HLS 优先使用系统 AVPlayer（支持画中画与 AirPlay）。")
+                Text("智能模式：4K HDR / 杜比视界 MKV 自动启用高清硬解；MP4 / HLS 优先原生省电播放并支持画中画。极速预加载开启后拖动进度条更跟手。")
             }
 
-            // MARK: Danmaku (/api/v2)
-            Section("弹幕设置（兼容 /api/v2 接口）") {
-                TextField("弹幕接口地址（留空关闭弹幕）", text: $appState.danmakuAPIURL)
+            // MARK: 4. Danmaku Preferences
+            Section("弹幕偏好") {
+                TextField("弹幕服务地址（留空则关闭）", text: $appState.danmakuAPIURL)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
@@ -118,12 +199,12 @@ public struct SettingsView: View {
                 Toggle("默认开启弹幕", isOn: $appState.danmakuStyle.enabled)
                     .onChange(of: appState.danmakuStyle.enabled) { _ in appState.persistState() }
 
-                Toggle("合并重复弹幕", isOn: $appState.danmakuStyle.mergeDuplicates)
+                Toggle("合并刷屏弹幕", isOn: $appState.danmakuStyle.mergeDuplicates)
                     .onChange(of: appState.danmakuStyle.mergeDuplicates) { _ in appState.persistState() }
 
                 VStack(alignment: .leading) {
                     HStack {
-                        Text("弹幕不透明度")
+                        Text("弹幕透明度")
                         Spacer()
                         Text("\(Int(appState.danmakuStyle.opacity * 100))%").foregroundStyle(.secondary)
                     }
@@ -131,7 +212,7 @@ public struct SettingsView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("屏蔽词（逗号或换行分隔）").font(.footnote).foregroundStyle(.secondary)
+                    Text("屏蔽关键词（逗号隔开）").font(.footnote).foregroundStyle(.secondary)
                     TextField("例如：剧透, 刷屏, 广告", text: $blockedWordsText)
                         .textInputAutocapitalization(.never)
                         .onChange(of: blockedWordsText) { newVal in
@@ -142,7 +223,7 @@ public struct SettingsView: View {
 
                 if !appState.danmakuSeasonPicks.isEmpty {
                     HStack {
-                        Text("已记住 \(appState.danmakuSeasonPicks.count) 个季的手动弹幕匹配")
+                        Text("已记住 \(appState.danmakuSeasonPicks.count) 部剧集的弹幕匹配")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Spacer()
@@ -155,57 +236,34 @@ public struct SettingsView: View {
                 }
             }
 
-            // MARK: Storage Governance
-            Section("缓存与离线下载管理") {
-                NavigationLink {
-                    DownloadsView()
-                } label: {
-                    LabeledContent("离线缓存片源（\(appState.downloads.records.count)）", value: EmbyFormatter.bytes(appState.downloads.totalDiskBytes))
-                }
-                LabeledContent("视频分块缓存", value: EmbyFormatter.bytes(videoBytes))
+            // MARK: 5. Storage Space
+            Section("存储空间") {
+                LabeledContent("视频预加载缓存", value: EmbyFormatter.bytes(videoBytes))
                 LabeledContent("海报缩略图缓存", value: EmbyFormatter.bytes(imageBytes))
                 LabeledContent("弹幕缓存", value: EmbyFormatter.bytes(danmakuBytes))
-                LabeledContent("首页秒开快照", value: EmbyFormatter.bytes(snapshotBytes))
+                LabeledContent("页面缓存", value: EmbyFormatter.bytes(snapshotBytes))
 
-                Button("清理临时缓存（不删离线下载）", role: .destructive) {
+                Button("清理临时缓存（保留离线下载）", role: .destructive) {
                     Task { await clearAllCaches() }
                 }
             }
 
-            // MARK: Windows-friendly Remote LAN Debugger
+            // MARK: 6. Advanced & Account Exit (tucked away cleanly)
             Section {
-                Toggle("开启局域网 Web 调试台（Windows 浏览器直连）", isOn: Binding(
-                    get: { appState.lanDebugEnabled },
-                    set: { appState.toggleLANDebug($0) }
-                ))
+                NavigationLink {
+                    AdvancedDiagnosticsView()
+                } label: {
+                    Label("实验室与调试工具", systemImage: "wrench.and.screwdriver")
+                }
 
-                if let url = appState.lanDebugURL {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("在 Windows 浏览器中打开以下地址实时查看日志、HTTP 耗时、代理分块与播放器状态：")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Text(url)
-                            .font(.footnote.monospaced())
-                            .textSelection(.enabled)
-                            .foregroundStyle(AppTheme.accent)
+                if let server = appState.activeServer {
+                    Button("退出当前账号", role: .destructive) {
+                        appState.removeServer(id: server.id)
                     }
                 }
-
-                Button("在 App 内查看实时诊断日志") {
-                    showDiagnosticsSheet = true
-                }
-            } header: {
-                Text("无 MacBook 远程调试工具")
-            } footer: {
-                Text("所有调试输出均经过自动脱敏，不包含密码、AccessToken 或弹幕令牌。")
             }
         }
-        .navigationTitle("设置")
-        .sheet(isPresented: $showDiagnosticsSheet) {
-            NavigationStack {
-                InAppDiagnosticsView()
-            }
-        }
+        .navigationTitle("我的")
         .task {
             blockedWordsText = appState.danmakuStyle.blockedWords.joined(separator: ", ")
             await appState.downloads.refresh()
@@ -222,6 +280,9 @@ public struct SettingsView: View {
                 routeLatencies[route] = "不可达"
             }
         }
+        if let first = routes.first, let lat = routeLatencies[first] {
+            appState.showToast("主线路测速：\(lat)")
+        }
     }
 
     private func refreshCacheSizes() async {
@@ -237,7 +298,59 @@ public struct SettingsView: View {
         await appState.danmakuService.clearCache()
         await appState.snapshots.clear()
         await refreshCacheSizes()
-        appState.showToast("已清理全部本地缓存")
+        appState.showToast("已清理全部临时缓存")
+    }
+}
+
+/// Secondary screen housing technical diagnostics & Windows LAN debug console
+/// so daily cinema viewing stays clean and approachable.
+public struct AdvancedDiagnosticsView: View {
+    @EnvironmentObject private var appState: AppState
+    @State private var showDiagnosticsSheet: Bool = false
+
+    public init() {}
+
+    public var body: some View {
+        Form {
+            Section("播放内核状态") {
+                LabeledContent("高清内核", value: DualEngineController.isMPVAvailable ? "MPVKit (libmpv · HDR/DV 已就绪)" : "仅系统 AVPlayer")
+                LabeledContent("本地缓存代理", value: appState.preferLocalCacheProxy ? "已开启 (127.0.0.1)" : "已关闭")
+            }
+
+            Section {
+                Toggle("开启局域网 Web 调试台（电脑浏览器直连）", isOn: Binding(
+                    get: { appState.lanDebugEnabled },
+                    set: { appState.toggleLANDebug($0) }
+                ))
+
+                if let url = appState.lanDebugURL {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("在同一 Wi-Fi 下的电脑浏览器打开以下地址，可实时查看脱敏日志、HTTP 耗时与缓存命中率：")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text(url)
+                            .font(.footnote.monospaced())
+                            .textSelection(.enabled)
+                            .foregroundStyle(AppTheme.accent)
+                    }
+                }
+
+                Button("查看本机实时诊断日志") {
+                    showDiagnosticsSheet = true
+                }
+            } header: {
+                Text("远程调试（无需 MacBook）")
+            } footer: {
+                Text("所有诊断输出均经过自动脱敏，不包含密码、AccessToken 或弹幕令牌。")
+            }
+        }
+        .navigationTitle("实验室与调试")
+        .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showDiagnosticsSheet) {
+            NavigationStack {
+                InAppDiagnosticsView()
+            }
+        }
     }
 }
 

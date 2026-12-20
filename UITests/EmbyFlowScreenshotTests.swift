@@ -44,20 +44,20 @@ final class EmbyFlowScreenshotTests: XCTestCase {
             snap("03_Detail")
         }
 
-        // Navigate to Settings (Tab on iPhone, Sidebar on iPad)
+        // Navigate to Mine center (Tab on iPhone, Sidebar on iPad)
         if isPad {
-            let settingsCell = app.staticTexts["设置与调试"].firstMatch
-            if settingsCell.waitForExistence(timeout: 3) {
-                settingsCell.tap()
+            let mineCell = app.staticTexts["我的"].firstMatch
+            if mineCell.waitForExistence(timeout: 3) {
+                mineCell.tap()
                 sleep(1)
-                snap("04_Settings")
+                snap("04_Mine")
             }
         } else {
-            let settingsTab = app.tabBars.buttons["设置"].firstMatch
-            if settingsTab.waitForExistence(timeout: 3) {
-                settingsTab.tap()
+            let mineTab = app.tabBars.buttons["我的"].firstMatch
+            if mineTab.waitForExistence(timeout: 3) {
+                mineTab.tap()
                 sleep(1)
-                snap("04_Settings")
+                snap("04_Mine")
             }
         }
     }

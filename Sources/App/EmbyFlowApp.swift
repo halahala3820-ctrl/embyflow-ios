@@ -13,6 +13,7 @@ struct EmbyFlowApp: App {
         WindowGroup {
             RootShellView()
                 .environmentObject(appState)
+                .preferredColorScheme(appState.appearanceMode.colorScheme)
                 .tint(AppTheme.accent)
         }
     }

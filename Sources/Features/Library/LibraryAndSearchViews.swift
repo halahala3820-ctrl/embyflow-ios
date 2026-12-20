@@ -3,7 +3,7 @@ import EmbyCore
 
 public struct LibrariesOverviewView: View {
     @EnvironmentObject private var appState: AppState
-    private let columns = [GridItem(.adaptive(minimum: 160), spacing: 14)]
+    private let columns = [GridItem(.adaptive(minimum: 164), spacing: 14)]
 
     public init() {}
 
@@ -12,7 +12,7 @@ public struct LibrariesOverviewView: View {
             LazyVGrid(columns: columns, spacing: 16) {
                 ForEach(appState.views) { view in
                     NavigationLink(destination: LibraryGridView(library: view)) {
-                        VStack(alignment: .leading, spacing: 6) {
+                        ZStack(alignment: .bottomLeading) {
                             CachedEmbyImage(
                                 url: EmbyClient.imageURL(
                                     baseURL: appState.activeServer?.activeBaseURL ?? "",
@@ -23,19 +23,33 @@ public struct LibrariesOverviewView: View {
                                 )
                             )
                             .aspectRatio(AppTheme.wideAspect, contentMode: .fit)
-                            .clipShape(RoundedRectangle(cornerRadius: AppTheme.cardRadius, style: .continuous))
+
+                            LinearGradient(
+                                colors: [.clear, .black.opacity(0.25), .black.opacity(0.76)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
 
                             Text(view.name)
                                 .font(.headline)
-                                .foregroundStyle(.primary)
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                                .padding(.horizontal, 12)
+                                .padding(.bottom, 10)
                         }
+                        .clipShape(RoundedRectangle(cornerRadius: AppTheme.cardRadius, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: AppTheme.cardRadius, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+                        )
+                        .shadow(color: .black.opacity(0.16), radius: 7, x: 0, y: 4)
                     }
                     .buttonStyle(.plain)
                 }
             }
             .padding()
         }
-        .navigationTitle("媒体库")
+        .navigationTitle("片库")
     }
 }
 

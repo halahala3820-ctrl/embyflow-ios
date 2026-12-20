@@ -3,11 +3,12 @@ import EmbyCore
 
 public enum SidebarDestination: Hashable {
     case home
+    case libraries
     case library(MediaItem)
     case search
     case favorites
     case downloads
-    case settings
+    case mine
 }
 
 public struct RootShellView: View {
@@ -35,10 +36,11 @@ public struct RootShellView: View {
             if let toast = appState.toastMessage {
                 Text(toast)
                     .font(.subheadline.weight(.medium))
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, 18)
                     .padding(.vertical, 10)
                     .background(.ultraThinMaterial, in: Capsule())
-                    .shadow(radius: 8)
+                    .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+                    .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
                     .padding(.top, 12)
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
@@ -55,20 +57,20 @@ public struct RootShellView: View {
         }
     }
 
-    // MARK: - iPhone Layout (Compact)
+    // MARK: - iPhone Classic 5-Tab Layout (首页 / 片库 / 搜索 / 收藏 / 我的)
 
     private var iPhoneShell: some View {
         TabView(selection: $selectedTab) {
             NavigationStack {
                 HomeView()
             }
-            .tabItem { Label("首页", systemImage: "film.stack") }
+            .tabItem { Label("首页", systemImage: "play.rectangle.on.rectangle") }
             .tag(0)
 
             NavigationStack {
                 LibrariesOverviewView()
             }
-            .tabItem { Label("媒体库", systemImage: "square.grid.2x2") }
+            .tabItem { Label("片库", systemImage: "square.grid.2x2") }
             .tag(1)
 
             NavigationStack {
@@ -86,19 +88,22 @@ public struct RootShellView: View {
             NavigationStack {
                 SettingsView()
             }
-            .tabItem { Label("设置", systemImage: "gearshape") }
+            .tabItem { Label("我的", systemImage: "person.crop.circle") }
             .tag(4)
         }
     }
 
-    // MARK: - iPad Layout (Regular / Split View / Stage Manager)
+    // MARK: - iPad Apple TV+ Split View Sidebar
 
     private var iPadShell: some View {
         NavigationSplitView {
             List(selection: $sidebarSelection) {
-                Section("浏览") {
+                Section("发现") {
                     NavigationLink(value: SidebarDestination.home) {
-                        Label("首页", systemImage: "film.stack")
+                        Label("首页", systemImage: "play.rectangle.on.rectangle")
+                    }
+                    NavigationLink(value: SidebarDestination.libraries) {
+                        Label("片库", systemImage: "square.grid.2x2")
                     }
                     NavigationLink(value: SidebarDestination.search) {
                         Label("搜索", systemImage: "magnifyingglass")
@@ -106,13 +111,10 @@ public struct RootShellView: View {
                     NavigationLink(value: SidebarDestination.favorites) {
                         Label("收藏", systemImage: "heart")
                     }
-                    NavigationLink(value: SidebarDestination.downloads) {
-                        Label("离线缓存", systemImage: "arrow.down.circle")
-                    }
                 }
 
                 if !appState.views.isEmpty {
-                    Section("我的媒体库") {
+                    Section("全部片库") {
                         ForEach(appState.views) { view in
                             NavigationLink(value: SidebarDestination.library(view)) {
                                 Label(view.name, systemImage: libraryIcon(for: view.collectionType))
@@ -121,13 +123,16 @@ public struct RootShellView: View {
                     }
                 }
 
-                Section("系统") {
-                    NavigationLink(value: SidebarDestination.settings) {
-                        Label("设置与调试", systemImage: "gearshape")
+                Section("个人中心") {
+                    NavigationLink(value: SidebarDestination.downloads) {
+                        Label("离线下载", systemImage: "arrow.down.circle")
+                    }
+                    NavigationLink(value: SidebarDestination.mine) {
+                        Label("我的", systemImage: "person.crop.circle")
                     }
                 }
             }
-            .navigationTitle(appState.activeServer?.name ?? "EmbyFlow")
+            .navigationTitle(AppTheme.brandName)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -139,6 +144,8 @@ public struct RootShellView: View {
                 switch sidebarSelection ?? .home {
                 case .home:
                     HomeView()
+                case .libraries:
+                    LibrariesOverviewView()
                 case .library(let view):
                     LibraryGridView(library: view)
                 case .search:
@@ -147,7 +154,7 @@ public struct RootShellView: View {
                     FavoritesView()
                 case .downloads:
                     DownloadsView()
-                case .settings:
+                case .mine:
                     SettingsView()
                 }
             }
@@ -171,7 +178,7 @@ public struct RouteQuickMenu: View {
     public var body: some View {
         Menu {
             if let server = appState.activeServer, server.routes.count > 1 {
-                Section("切换当前账号线路") {
+                Section("切换当前线路") {
                     ForEach(Array(server.routes.enumerated()), id: \.offset) { idx, route in
                         Button {
                             appState.switchRoute(serverId: server.id, routeIndex: idx)
@@ -187,15 +194,15 @@ public struct RouteQuickMenu: View {
             }
 
             if appState.servers.count > 1 {
-                Section("切换服务器") {
+                Section("切换片库服务器") {
                     ForEach(appState.servers) { srv in
                         Button {
                             appState.switchServer(to: srv.id)
                         } label: {
                             if srv.id == appState.activeServer?.id {
-                                Label("\(srv.name) (\(srv.username))", systemImage: "checkmark")
+                                Label("\(srv.name) · \(srv.username)", systemImage: "checkmark")
                             } else {
-                                Text("\(srv.name) (\(srv.username))")
+                                Text("\(srv.name) · \(srv.username)")
                             }
                         }
                     }
@@ -205,10 +212,10 @@ public struct RouteQuickMenu: View {
             Button {
                 appState.showLoginSheet = true
             } label: {
-                Label("添加服务器 / 重新登录", systemImage: "plus.circle")
+                Label("添加片库 / 切换账号", systemImage: "plus.circle")
             }
         } label: {
-            Label(appState.activeServer?.name ?? "线路", systemImage: "server.rack")
+            Label(appState.activeServer?.name ?? "切换线路", systemImage: "antenna.radiowaves.left.and.right")
                 .labelStyle(.iconOnly)
         }
     }

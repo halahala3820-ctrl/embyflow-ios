@@ -23,30 +23,52 @@ public struct ServerLoginView: View {
     public var body: some View {
         Form {
             Section {
-                VStack(alignment: .leading, spacing: 6) {
-                    Label("连接 Emby 媒体服务器", systemImage: "play.tv.fill")
-                        .font(.title3.bold())
-                    Text("默认已预填主线路地址，登录后仅在系统钥匙串中加密保存访问令牌（不保存明文密码）。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                HStack(spacing: 14) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(
+                                LinearGradient(
+                                    colors: [Color(red: 0.09, green: 0.45, blue: 0.98), Color(red: 0.05, green: 0.22, blue: 0.68)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                            .frame(width: 54, height: 54)
+                            .shadow(color: AppTheme.accent.opacity(0.32), radius: 8, y: 4)
+                        Image(systemName: "play.fill")
+                            .font(.title2.weight(.bold))
+                            .foregroundStyle(.white)
+                            .offset(x: 1.5)
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(isInitialSetup ? "欢迎使用 \(AppTheme.brandName)" : "添加片库服务器")
+                            .font(.title3.bold())
+                        Text("私人高清影院 · 仅通过系统钥匙串加密保存登录凭证")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
-                .padding(.vertical, 4)
+                .padding(.vertical, 6)
             }
 
-            Section("线路配置") {
+            Section("服务器线路") {
                 TextField("主线路地址（如 https://v1.uhdnow.com）", text: $mainRoute)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
 
-                TextField("备用线路（可选，多条用逗号分隔）", text: $backupRoutesText)
+                TextField("备用线路（选填，多条用逗号隔开）", text: $backupRoutesText)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
 
                 HStack {
-                    Button("测试主线路连通性") {
+                    Button {
                         Task { await probeServer() }
+                    } label: {
+                        Label("测速检查", systemImage: "speedometer")
                     }
                     .disabled(isLoading || mainRoute.trimmingCharacters(in: .whitespaces).isEmpty)
 
@@ -54,13 +76,13 @@ public struct ServerLoginView: View {
 
                     if let probeStatus {
                         Text(probeStatus)
-                            .font(.caption)
+                            .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
                 }
             }
 
-            Section("账号凭据") {
+            Section("账号登录") {
                 TextField("用户名", text: $username)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -86,17 +108,24 @@ public struct ServerLoginView: View {
                         Spacer()
                         if isLoading {
                             ProgressView()
+                                .tint(.white)
                                 .padding(.trailing, 6)
                         }
-                        Text(isLoading ? "正在连接..." : "登录并进入片库")
-                            .fontWeight(.semibold)
+                        Text(isLoading ? "正在进入片库..." : "进入片库")
+                            .font(.headline)
                         Spacer()
                     }
+                    .padding(.vertical, 6)
                 }
+                .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+                .listRowBackground(Color.clear)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
                 .disabled(isLoading || mainRoute.isEmpty || username.isEmpty)
             }
         }
-        .navigationTitle(isInitialSetup ? "EmbyFlow" : "添加 / 登录服务器")
+        .navigationTitle(isInitialSetup ? AppTheme.brandName : "添加片库")
+        .navigationBarTitleDisplayMode(isInitialSetup ? .large : .inline)
         .toolbar {
             if !isInitialSetup {
                 ToolbarItem(placement: .cancellationAction) {
@@ -114,7 +143,7 @@ public struct ServerLoginView: View {
             let info = try await appState.client.probePublicInfo(baseURL: mainRoute)
             let ms = Int(Date().timeIntervalSince(start) * 1000)
             serverTitle = info.serverName ?? "Emby"
-            probeStatus = "\(serverTitle) v\(info.version ?? "?") · \(ms)ms"
+            probeStatus = "\(serverTitle) · \(ms) ms"
         } catch {
             probeStatus = nil
             errorText = error.localizedDescription
@@ -143,7 +172,7 @@ public struct ServerLoginView: View {
                 password: password
             )
             let profile = ServerProfile(
-                name: info?.serverName ?? (serverTitle.isEmpty ? "UHD Emby" : serverTitle),
+                name: info?.serverName ?? (serverTitle.isEmpty ? "私人片库" : serverTitle),
                 routes: routes,
                 activeRouteIndex: 0,
                 userId: auth.user.id,
