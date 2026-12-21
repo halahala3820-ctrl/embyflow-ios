@@ -143,6 +143,21 @@ public actor EmbyClient {
         return ContentFilterPolicy.filter(items, for: profile)
     }
 
+    public func fetchGenres(profile: ServerProfile, token: String, parentId: String) async throws -> [String] {
+        let page: ItemsPage = try await request(
+            profile: profile,
+            token: token,
+            method: "GET",
+            path: "/Genres",
+            query: [
+                ("UserId", profile.userId),
+                ("ParentId", parentId),
+                ("Recursive", "true")
+            ]
+        )
+        return ContentFilterPolicy.filter(page.items, for: profile).map(\.name)
+    }
+
     public func fetchLibraryItems(
         profile: ServerProfile,
         token: String,
@@ -151,7 +166,10 @@ public actor EmbyClient {
         limit: Int = 48,
         sortBy: String = "DateCreated",
         sortOrder: String = "Descending",
-        onlyUnplayed: Bool = false
+        onlyUnplayed: Bool = false,
+        genre: String? = nil,
+        years: String? = nil,
+        minCommunityRating: Double? = nil
     ) async throws -> ItemsPage {
         var query: [(String, String)] = [
             ("ParentId", parentId),
@@ -165,6 +183,15 @@ public actor EmbyClient {
         ]
         if onlyUnplayed {
             query.append(("Filters", "IsUnplayed"))
+        }
+        if let genre, !genre.isEmpty {
+            query.append(("Genres", genre))
+        }
+        if let years, !years.isEmpty {
+            query.append(("Years", years))
+        }
+        if let minCommunityRating, minCommunityRating > 0 {
+            query.append(("MinCommunityRating", String(format: "%.1f", minCommunityRating)))
         }
         let page: ItemsPage = try await request(
             profile: profile,
@@ -210,6 +237,176 @@ public actor EmbyClient {
             ]
         )
         return ContentFilterPolicy.filterPage(page, for: profile)
+    }
+
+    /// Queries standard Emby `/Persons` endpoint (gracefully returns empty on servers that don't index Persons).
+    public func searchPersons(profile: ServerProfile, token: String, queryTerm: String, limit: Int = 10) async -> [PersonRef] {
+        guard let page: ItemsPage = try? await request(
+            profile: profile,
+            token: token,
+            method: "GET",
+            path: "/Persons",
+            query: [
+                ("SearchTerm", queryTerm),
+                ("UserId", profile.userId),
+                ("Limit", "\(limit)")
+            ]
+        ) else { return [] }
+
+        // Some custom Emby servers return Movies from `/Persons`; keep only true Person items!
+        return page.items
+            .filter { $0.type.lowercased() == "person" }
+            .map { PersonRef(id: $0.id, name: $0.name, role: nil, type: "影人", primaryImageTag: $0.imageTags?["Primary"]) }
+    }
+
+    /// Lightweight background warm-up that indexes real server directors & actors from popular/recent items.
+    public func warmUpPersonIndex(profile: ServerProfile, token: String, personIndex: LocalPersonIndex) async {
+        guard let page: ItemsPage = try? await request(
+            profile: profile,
+            token: token,
+            method: "GET",
+            path: "/Users/\(profile.userId)/Items",
+            query: [
+                ("Recursive", "true"),
+                ("IncludeItemTypes", "Movie,Series"),
+                ("SortBy", "CommunityRating,DateCreated"),
+                ("SortOrder", "Descending"),
+                ("Limit", "100"),
+                ("Fields", "People")
+            ]
+        ) else { return }
+        await personIndex.ingest(items: page.items)
+    }
+
+    /// 3-layer Smart Fuzzy + Person + Genre Search Engine:
+    /// 1. Direct Title Search + Standard `/Persons` Search (Traditional->Simplified normalized)
+    /// 2. LocalPersonIndex + Portable Filmmaker/Actor Anchor Resolution (makes searching "新海诚" work even on `v1.uhdnow.com`!)
+    /// 3. Fuzzy sub-token fallback + Genre search + Fuzzy relevance ranking + Primary-Route content filtering.
+    public func smartSearch(
+        profile: ServerProfile,
+        token: String,
+        queryTerm: String,
+        personIndex: LocalPersonIndex
+    ) async -> SmartSearchResult {
+        let rawTrimmed = queryTerm.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawTrimmed.isEmpty else { return SmartSearchResult() }
+        let simpQuery = SearchQueryNormalizer.simplifiedQuery(rawTrimmed)
+
+        // Layer 1: Direct Title Search + Standard Person API + Local Person Index
+        async let directTitleTask = try? searchItems(profile: profile, token: token, queryTerm: simpQuery, limit: 40)
+        async let serverPersonTask = searchPersons(profile: profile, token: token, queryTerm: simpQuery, limit: 8)
+        async let localPersonTask = personIndex.search(query: simpQuery, limit: 8)
+
+        var collectedItems: [MediaItem] = (await directTitleTask)?.items ?? []
+        var matchedPersons: [PersonRef] = await serverPersonTask
+        let localPersons = await localPersonTask
+
+        var seenPersonIds = Set(matchedPersons.map(\.id))
+        for p in localPersons where seenPersonIds.insert(p.id).inserted {
+            matchedPersons.append(p)
+        }
+
+        // Layer 2: Portable Filmmaker/Actor Anchor Resolution (works on servers without `/Persons?SearchTerm=`)
+        if matchedPersons.isEmpty, let anchor = SearchQueryNormalizer.matchKnownPersonAnchor(for: simpQuery) {
+            if let resolved = await resolvePersonViaAnchors(anchor: anchor, profile: profile, token: token, personIndex: personIndex) {
+                matchedPersons.append(resolved)
+                seenPersonIds.insert(resolved.id)
+            }
+        }
+
+        // Fetch filmography for top matched persons (up to 2)
+        var personWorkIds = Set<String>()
+        var hintText: String? = nil
+        for person in matchedPersons.prefix(2) {
+            if let works = try? await fetchPersonItems(profile: profile, token: token, personId: person.id, limit: 40),
+               !works.isEmpty {
+                for w in works { personWorkIds.insert(w.id) }
+                collectedItems.append(contentsOf: works)
+                if hintText == nil {
+                    hintText = "已为你找到影人「\(person.name)」的相关作品"
+                }
+            }
+        }
+
+        // Layer 3a: Genre match fallback (e.g. searching "科幻", "悬疑", "喜剧")
+        let normalizedQ = SearchQueryNormalizer.normalize(simpQuery)
+        if collectedItems.count < 5, SearchQueryNormalizer.commonChineseGenres.contains(simpQuery) {
+            if let page: ItemsPage = try? await request(
+                profile: profile,
+                token: token,
+                method: "GET",
+                path: "/Users/\(profile.userId)/Items",
+                query: [
+                    ("Recursive", "true"),
+                    ("IncludeItemTypes", "Movie,Series"),
+                    ("Genres", simpQuery),
+                    ("SortBy", "CommunityRating"),
+                    ("SortOrder", "Descending"),
+                    ("Limit", "30"),
+                    ("Fields", Self.listFields)
+                ]
+            ) {
+                collectedItems.append(contentsOf: ContentFilterPolicy.filter(page.items, for: profile))
+                if hintText == nil { hintText = "按「\(simpQuery)」类型为你推荐高分影片" }
+            }
+        }
+
+        // Layer 3b: Fuzzy sub-token fallback if results are still sparse (< 4 items)
+        if collectedItems.count < 4 {
+            let fallbacks = SearchQueryNormalizer.fallbackTokens(for: simpQuery)
+            for tokenStr in fallbacks.prefix(2) {
+                if let page = try? await searchItems(profile: profile, token: token, queryTerm: tokenStr, limit: 25) {
+                    let matching = page.items.filter { item in
+                        let normName = SearchQueryNormalizer.normalize(item.name)
+                        let normOrig = SearchQueryNormalizer.normalize(item.originalTitle ?? "")
+                        return normName.contains(SearchQueryNormalizer.normalize(tokenStr))
+                            || SearchQueryNormalizer.isSubsequence(normalizedQ, of: normName)
+                            || (!normOrig.isEmpty && normOrig.contains(SearchQueryNormalizer.normalize(tokenStr)))
+                    }
+                    collectedItems.append(contentsOf: matching)
+                }
+                if collectedItems.count >= 12 { break }
+            }
+        }
+
+        let filtered = ContentFilterPolicy.filter(collectedItems, for: profile)
+        let ranked = SearchQueryNormalizer.rank(filtered, query: simpQuery, personWorkIds: personWorkIds)
+        return SmartSearchResult(persons: matchedPersons, items: ranked, hint: hintText)
+    }
+
+    private func resolvePersonViaAnchors(
+        anchor: SearchQueryNormalizer.PersonAnchor,
+        profile: ServerProfile,
+        token: String,
+        personIndex: LocalPersonIndex
+    ) async -> PersonRef? {
+        let targets = anchor.targetPersonNames.map { SearchQueryNormalizer.normalize($0) }
+        for title in anchor.anchorTitles {
+            guard let page: ItemsPage = try? await request(
+                profile: profile,
+                token: token,
+                method: "GET",
+                path: "/Users/\(profile.userId)/Items",
+                query: [
+                    ("SearchTerm", title),
+                    ("Recursive", "true"),
+                    ("IncludeItemTypes", "Movie,Series"),
+                    ("Limit", "5"),
+                    ("Fields", "People")
+                ]
+            ) else { continue }
+
+            await personIndex.ingest(items: page.items)
+            for item in page.items {
+                if let match = item.people?.first(where: { p in
+                    let norm = SearchQueryNormalizer.normalize(p.name)
+                    return targets.contains(where: { norm == $0 || norm.contains($0) || $0.contains(norm) })
+                }) {
+                    return match
+                }
+            }
+        }
+        return nil
     }
 
     public func fetchItemDetail(profile: ServerProfile, token: String, itemId: String) async throws -> MediaItem {

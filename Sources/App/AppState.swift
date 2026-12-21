@@ -71,6 +71,7 @@ public final class AppState: ObservableObject {
     public let streamProxy: LocalStreamProxy
     public let debugServer: LANDebugServer
     public let downloads: OfflineDownloadManager
+    public let personIndex: LocalPersonIndex
     public let isDemoMode: Bool
 
     private let defaultsKey = "embyflow.config.v1"
@@ -90,6 +91,7 @@ public final class AppState: ObservableObject {
         self.streamProxy = LocalStreamProxy(cacheDirectory: cachesDir.appendingPathComponent("video_chunks"))
         self.debugServer = LANDebugServer(diagnostics: .shared)
         self.downloads = OfflineDownloadManager()
+        self.personIndex = LocalPersonIndex()
         self.downloadsCancellable = self.downloads.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }
@@ -109,6 +111,9 @@ public final class AppState: ObservableObject {
         Task {
             await streamProxy.start()
             await streamProxy.updateMaxCacheBytes(UInt64(videoCacheLimitGB * 1_073_741_824.0))
+            if let server = activeServer, let token = activeToken {
+                await client.warmUpPersonIndex(profile: server, token: token, personIndex: personIndex)
+            }
         }
     }
 

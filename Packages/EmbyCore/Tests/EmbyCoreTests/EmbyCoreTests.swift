@@ -415,4 +415,36 @@ final class EmbyCoreTests: XCTestCase {
         XCTAssertEqual(LibraryDisplayMapper.displayName(for: "全库追新"), "热播追新")
         XCTAssertEqual(LibraryDisplayMapper.displayName(for: "欧美电影"), "欧美电影")
     }
+
+    func testLibraryFilterCriteriaAndFuzzyPersonSearch() async throws {
+        var criteria = LibraryFilterCriteria()
+        XCTAssertTrue(criteria.isDefault)
+        XCTAssertEqual(criteria.activeCount, 0)
+        criteria.genre = "科幻"
+        criteria.year = .decade2010s
+        criteria.rating = .above80
+        criteria.onlyUnplayed = true
+        XCTAssertEqual(criteria.activeCount, 4)
+        XCTAssertEqual(criteria.year.yearsQueryValue, "2010,2011,2012,2013,2014,2015,2016,2017,2018,2019")
+        XCTAssertEqual(criteria.rating.minRating, 8.0)
+
+        // Traditional -> Simplified & fuzzy normalization
+        XCTAssertEqual(SearchQueryNormalizer.normalize("新海誠"), "新海诚")
+        XCTAssertEqual(SearchQueryNormalizer.normalize("流浪地球 2！"), "流浪地球2")
+        XCTAssertTrue(SearchQueryNormalizer.isSubsequence("铃芽旅", of: "铃芽之旅"))
+
+        // Known filmmaker anchor match (works for Simplified, Traditional, English)
+        let shinkai = SearchQueryNormalizer.matchKnownPersonAnchor(for: "新海诚")
+        XCTAssertNotNil(shinkai)
+        XCTAssertTrue(shinkai?.anchorTitles.contains("铃芽之旅") == true)
+        XCTAssertNotNil(SearchQueryNormalizer.matchKnownPersonAnchor(for: "新海誠"))
+        XCTAssertNotNil(SearchQueryNormalizer.matchKnownPersonAnchor(for: "诺兰"))
+
+        // LocalPersonIndex lookup
+        let index = LocalPersonIndex()
+        let p = PersonRef(id: "p-shinkai", name: "新海诚", role: nil, type: "Director", primaryImageTag: nil)
+        await index.ingest(people: [p])
+        let found = await index.search(query: "新海")
+        XCTAssertEqual(found.first?.id, "p-shinkai")
+    }
 }

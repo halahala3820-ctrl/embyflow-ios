@@ -83,6 +83,14 @@ public struct PersonRef: Codable, Identifiable, Hashable, Sendable {
     public let type: String?
     public let primaryImageTag: String?
 
+    public init(id: String, name: String, role: String? = nil, type: String? = nil, primaryImageTag: String? = nil) {
+        self.id = id
+        self.name = name
+        self.role = role
+        self.type = type
+        self.primaryImageTag = primaryImageTag
+    }
+
     enum CodingKeys: String, CodingKey {
         case id = "Id"
         case name = "Name"

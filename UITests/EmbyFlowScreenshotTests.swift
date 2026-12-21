@@ -36,6 +36,19 @@ final class EmbyFlowScreenshotTests: XCTestCase {
         sleep(2)
         snap("02_Home")
 
+        // Tap "国产剧" channel pill on Home to verify Multi-Dimensional Library Filter Bar
+        let dramaChip = app.buttons["国产剧"].firstMatch
+        if dramaChip.waitForExistence(timeout: 3) {
+            dramaChip.tap()
+            sleep(2)
+            snap("02b_Library_Filters")
+            let backBtn = app.navigationBars.buttons.element(boundBy: 0)
+            if backBtn.exists {
+                backBtn.tap()
+                sleep(1)
+            }
+        }
+
         // Open Movie Detail (4K Dolby Vision + Multi-version + Cast)
         let detailBtn = app.buttons["hero_detail_button"].firstMatch
         if detailBtn.waitForExistence(timeout: 5) {

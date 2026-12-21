@@ -593,6 +593,9 @@ public struct ItemDetailView: View {
             selectedSourceId = detail.mediaSources?.first?.id
             isFavorite = detail.userData?.isFavorite ?? false
             isPlayed = detail.userData?.played ?? false
+            if let people = detail.people, !people.isEmpty {
+                await appState.personIndex.ingest(people: people)
+            }
 
             if detail.type == "Series" {
                 seasons = try await appState.client.fetchSeasons(profile: server, token: token, seriesId: detail.id)

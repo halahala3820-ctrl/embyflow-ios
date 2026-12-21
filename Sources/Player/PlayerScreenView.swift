@@ -47,6 +47,12 @@ public struct PlayerScreenView: View {
     @State private var autoHideTask: Task<Void, Never>?
     @State private var reportTask: Task<Void, Never>?
     @State private var telemetryTask: Task<Void, Never>?
+    @State private var sleepTimerTask: Task<Void, Never>?
+    @State private var sleepTimerRemainingMinutes: Int?
+    @State private var sleepAfterCurrentEpisode: Bool = false
+    @State private var currentClockText: String = ""
+    @State private var batteryPercent: Int = 100
+    @State private var clockTask: Task<Void, Never>?
 
     private enum SidePanelTab: String, CaseIterable {
         case episodes = "选集"
@@ -350,15 +356,37 @@ public struct PlayerScreenView: View {
                         .background(.ultraThinMaterial, in: Circle())
                 }
 
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 4) {
                     Text(playerTitle)
                         .font(.headline)
                         .foregroundStyle(.white)
                         .lineLimit(1)
-                    if let statusBanner {
-                        Text(statusBanner)
-                            .font(.caption2)
-                            .foregroundStyle(.white.opacity(0.82))
+                    HStack(spacing: 6) {
+                        if let source = activeMediaSource {
+                            ForEach(source.specBadges.prefix(3), id: \.self) { badge in
+                                Button {
+                                    if let statusBanner { showTransientHint(statusBanner) }
+                                } label: {
+                                    Text(badge == "Dolby Vision" ? "杜比视界" : badge)
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(.white.opacity(0.92))
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(.white.opacity(0.16), in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        if !currentClockText.isEmpty {
+                            Text("· \(currentClockText)")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.white.opacity(0.75))
+                        }
+                        if batteryPercent > 0 {
+                            Label("\(batteryPercent)%", systemImage: batteryIconName)
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(batteryPercent <= 20 ? .yellow : .white.opacity(0.75))
+                        }
                     }
                 }
 
@@ -437,8 +465,8 @@ public struct PlayerScreenView: View {
                 }
 
                 HStack(spacing: 18) {
-                    Button { seek(by: -15) } label: {
-                        Image(systemName: "gobackward.15").font(.title3).foregroundStyle(.white)
+                    Button { seek(by: -10) } label: {
+                        Image(systemName: "gobackward.10").font(.title3).foregroundStyle(.white)
                     }
 
                     Button { togglePlayPause() } label: {
@@ -449,8 +477,8 @@ public struct PlayerScreenView: View {
                             .background(AppTheme.accent, in: Circle())
                     }
 
-                    Button { seek(by: 15) } label: {
-                        Image(systemName: "goforward.15").font(.title3).foregroundStyle(.white)
+                    Button { seek(by: 10) } label: {
+                        Image(systemName: "goforward.10").font(.title3).foregroundStyle(.white)
                     }
 
                     if hasNextEpisode {
@@ -466,8 +494,31 @@ public struct PlayerScreenView: View {
 
                     Spacer()
 
+                    // Bedtime sleep timer
                     Menu {
-                        ForEach([Float(0.75), 1.0, 1.25, 1.5, 2.0], id: \.self) { rate in
+                        Button("关闭定时") { setSleepTimer(minutes: nil, afterEpisode: false) }
+                        Button("15 分钟后暂停") { setSleepTimer(minutes: 15, afterEpisode: false) }
+                        Button("30 分钟后暂停") { setSleepTimer(minutes: 30, afterEpisode: false) }
+                        Button("60 分钟后暂停") { setSleepTimer(minutes: 60, afterEpisode: false) }
+                        Button("播完本集后暂停") { setSleepTimer(minutes: nil, afterEpisode: true) }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "moon.zzz")
+                            if let mins = sleepTimerRemainingMinutes {
+                                Text("\(mins)分")
+                            } else if sleepAfterCurrentEpisode {
+                                Text("本集")
+                            }
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle((sleepTimerRemainingMinutes != nil || sleepAfterCurrentEpisode) ? AppTheme.accent : .white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(.ultraThinMaterial, in: Capsule())
+                    }
+
+                    Menu {
+                        ForEach([Float(0.5), 0.75, 1.0, 1.25, 1.5, 2.0, 3.0], id: \.self) { rate in
                             Button("\(String(format: "%.2g", rate))x") {
                                 controller.setRate(rate)
                             }
@@ -690,14 +741,17 @@ public struct PlayerScreenView: View {
         errorMessage = nil
         hasAutoSkippedIntro = false
         statusBanner = "正在解析播放地址与音轨..."
+        startClockAndBatteryLoop()
 
         if appState.isDemoMode {
             activeMediaSource = item.mediaSources?.first
             selectedAudioEmbyIndex = activeMediaSource?.audioStreams.first?.index
             selectedSubtitleEmbyIndex = activeMediaSource?.subtitleStreams.first?.index
-            statusBanner = "MPVKit 硬解 · 分块代理 · 4K Dolby Vision HEVC"
+            statusBanner = "高清硬解 · 极速预加载 · 4K 杜比视界 HEVC"
             danmakuComments = DemoFixtures.danmakuSamples
             danmakuStatusText = "星际穿越 · \(danmakuComments.count) 条"
+            currentClockText = "20:30"
+            batteryPercent = 88
             controller.setDemoPreviewState(
                 currentTime: item.userData?.resumeSeconds ?? 3120,
                 duration: max(item.runtimeSeconds, 10140)
@@ -1008,7 +1062,70 @@ public struct PlayerScreenView: View {
         updateNowPlayingInfo()
     }
 
+    private var batteryIconName: String {
+        switch batteryPercent {
+        case 80...100: return "battery.100"
+        case 55..<80: return "battery.75"
+        case 30..<55: return "battery.50"
+        case 15..<30: return "battery.25"
+        default: return "battery.0"
+        }
+    }
+
+    private func startClockAndBatteryLoop() {
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        clockTask?.cancel()
+        clockTask = Task {
+            let fmt = DateFormatter()
+            fmt.dateFormat = "HH:mm"
+            while !Task.isCancelled {
+                currentClockText = fmt.string(from: Date())
+                let level = UIDevice.current.batteryLevel
+                batteryPercent = level >= 0 ? Int(round(level * 100)) : 100
+                try? await Task.sleep(nanoseconds: 30_000_000_000)
+            }
+        }
+    }
+
+    private func setSleepTimer(minutes: Int?, afterEpisode: Bool) {
+        sleepTimerTask?.cancel()
+        sleepAfterCurrentEpisode = afterEpisode
+        sleepTimerRemainingMinutes = minutes
+
+        if afterEpisode {
+            showTransientHint("已设定：播完本集后自动暂停")
+            return
+        }
+        guard let minutes, minutes > 0 else {
+            showTransientHint("已关闭定时暂停")
+            return
+        }
+        showTransientHint("已设定：\(minutes) 分钟后自动暂停")
+        sleepTimerTask = Task {
+            var remaining = minutes
+            while remaining > 0 && !Task.isCancelled {
+                sleepTimerRemainingMinutes = remaining
+                try? await Task.sleep(nanoseconds: 60_000_000_000)
+                remaining -= 1
+            }
+            guard !Task.isCancelled else { return }
+            sleepTimerRemainingMinutes = nil
+            if controller.isPlaying {
+                controller.togglePlayPause()
+                showControls = true
+                showTransientHint("定时已到，已自动暂停")
+            }
+        }
+    }
+
     private func playNextEpisode() {
+        if sleepAfterCurrentEpisode {
+            sleepAfterCurrentEpisode = false
+            if controller.isPlaying { controller.togglePlayPause() }
+            showControls = true
+            showTransientHint("本集已播完，已按定时暂停")
+            return
+        }
         guard hasNextEpisode else { return }
         Task { await reportStop() }
         queueIndex += 1
@@ -1051,6 +1168,8 @@ public struct PlayerScreenView: View {
         autoHideTask?.cancel()
         reportTask?.cancel()
         telemetryTask?.cancel()
+        clockTask?.cancel()
+        sleepTimerTask?.cancel()
         controller.shutdown()
         Task { await reportStop() }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil

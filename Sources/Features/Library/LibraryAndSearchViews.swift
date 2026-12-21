@@ -53,21 +53,27 @@ public struct LibrariesOverviewView: View {
     }
 }
 
+/// Multi-dimensional Chinese streaming-style Library screen supporting:
+/// - Region/Channel instant switching (国产 / 欧美 / 亚洲 / 日韩...)
+/// - Real server-side Genre filtering (`/Genres?ParentId=...`)
+/// - Year / Decade filtering (`2026..2020`, `2010年代`, `2000年代`, `更早`)
+/// - Rating threshold (`8.5分+`, `8分+`, `7分+`), Sort order, and Unplayed toggle.
 public struct LibraryGridView: View {
     @EnvironmentObject private var appState: AppState
     @Environment(\.horizontalSizeClass) private var sizeClass
 
-    let library: MediaItem
+    @State private var activeLibrary: MediaItem
+    @State private var availableGenres: [String] = []
+    @State private var criteria = LibraryFilterCriteria()
+    @State private var showFilterPanel: Bool = true
 
     @State private var items: [MediaItem] = []
     @State private var totalCount: Int = 0
     @State private var isLoading: Bool = false
-    @State private var sortBy: String = "DateCreated"
-    @State private var onlyUnplayed: Bool = false
     @State private var errorText: String?
 
     public init(library: MediaItem) {
-        self.library = library
+        _activeLibrary = State(initialValue: library)
     }
 
     private var columns: [GridItem] {
@@ -75,53 +81,232 @@ public struct LibraryGridView: View {
         return [GridItem(.adaptive(minimum: minWidth), spacing: 14)]
     }
 
+    private var horizontalPad: CGFloat { sizeClass == .regular ? 22 : 16 }
+
+    private var siblingRegions: [(label: String, library: MediaItem)] {
+        RegionChannelGrouper.siblingRegions(for: activeLibrary, allViews: appState.views)
+    }
+
     public var body: some View {
         ScrollView {
-            if let errorText, items.isEmpty {
-                EmbyEmptyStateView("加载失败", systemImage: "exclamationmark.triangle", description: errorText)
-                    .padding(.top, 60)
-            } else {
-                LazyVGrid(columns: columns, spacing: 18) {
-                    ForEach(items) { item in
-                        NavigationLink(value: item.id) {
-                            PosterCard(item: item, baseURL: appState.activeServer?.activeBaseURL ?? "", width: nil)
-                        }
-                        .buttonStyle(.plain)
-                        .onAppear {
-                            if item.id == items.last?.id, items.count < totalCount, !isLoading {
-                                Task { await loadMore() }
+            VStack(alignment: .leading, spacing: 14) {
+                // Multi-dimensional Chinese filter panel
+                if showFilterPanel {
+                    filterPanel
+                } else {
+                    collapsedFilterSummary
+                }
+
+                if let errorText, items.isEmpty {
+                    EmbyEmptyStateView("加载失败", systemImage: "exclamationmark.triangle", description: errorText)
+                        .padding(.top, 40)
+                } else if !isLoading && items.isEmpty {
+                    EmbyEmptyStateView(
+                        "暂无符合筛选条件的影片",
+                        systemImage: "line.3.horizontal.decrease.circle",
+                        description: "试试放宽年份、评分或切换其他类型",
+                        actionTitle: "重置筛选"
+                    ) {
+                        criteria.reset()
+                    }
+                    .padding(.top, 40)
+                } else {
+                    LazyVGrid(columns: columns, spacing: 18) {
+                        ForEach(items) { item in
+                            NavigationLink(value: item.id) {
+                                PosterCard(item: item, baseURL: appState.activeServer?.activeBaseURL ?? "", width: nil)
+                            }
+                            .buttonStyle(.plain)
+                            .onAppear {
+                                if item.id == items.last?.id, items.count < totalCount, !isLoading {
+                                    Task { await loadMore() }
+                                }
                             }
                         }
                     }
-                }
-                .padding()
+                    .padding(.horizontal, horizontalPad)
+                    .padding(.bottom, 24)
 
-                if isLoading {
-                    ProgressView().padding()
+                    if isLoading {
+                        ProgressView().frame(maxWidth: .infinity).padding()
+                    }
                 }
             }
+            .padding(.top, 8)
         }
-        .navigationTitle(totalCount > 0 ? "\(library.localizedLibraryName) (\(totalCount))" : library.localizedLibraryName)
+        .navigationTitle(totalCount > 0 ? "\(activeLibrary.localizedLibraryName) (\(totalCount))" : activeLibrary.localizedLibraryName)
+        .navigationBarTitleDisplayMode(.inline)
         .navigationDestination(for: String.self) { itemId in
             ItemDetailView(itemId: itemId)
         }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                Menu {
-                    Picker("排序方式", selection: $sortBy) {
-                        Text("最近添加").tag("DateCreated")
-                        Text("上映年份").tag("PremiereDate")
-                        Text("社区评分").tag("CommunityRating")
-                        Text("片名排序").tag("SortName")
+                if !criteria.isDefault {
+                    Button("重置") {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            criteria.reset()
+                        }
                     }
-                    Toggle("仅看未播放", isOn: $onlyUnplayed)
+                    .font(.subheadline)
+                }
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        showFilterPanel.toggle()
+                    }
                 } label: {
-                    Image(systemName: "line.3.horizontal.decrease.circle")
+                    Image(systemName: showFilterPanel ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
                 }
             }
         }
-        .task(id: "\(library.id)-\(sortBy)-\(onlyUnplayed)") {
+        .task(id: activeLibrary.id) {
+            await loadGenres()
+        }
+        .task(id: "\(activeLibrary.id)-\(criteria.hashValue)") {
             await reload()
+        }
+    }
+
+    // MARK: - Chinese Multi-Row Filter Bar
+
+    private var filterPanel: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            // Row 1: Region / Country sibling libraries (国产 / 欧美 / 亚洲 / 日韩...)
+            if !siblingRegions.isEmpty {
+                filterRow(title: "地区") {
+                    ForEach(siblingRegions, id: \.library.id) { entry in
+                        filterPill(
+                            entry.label,
+                            selected: entry.library.id == activeLibrary.id
+                        ) {
+                            activeLibrary = entry.library
+                        }
+                    }
+                }
+            }
+
+            // Row 2: Genres (loaded live from server)
+            if !availableGenres.isEmpty {
+                filterRow(title: "类型") {
+                    filterPill("全部", selected: criteria.genre == nil) {
+                        criteria.genre = nil
+                    }
+                    ForEach(availableGenres, id: \.self) { genre in
+                        filterPill(genre, selected: criteria.genre == genre) {
+                            criteria.genre = (criteria.genre == genre) ? nil : genre
+                        }
+                    }
+                }
+            }
+
+            // Row 3: Years & Decades
+            filterRow(title: "年份") {
+                ForEach(YearFilterPreset.allCases) { preset in
+                    filterPill(
+                        preset == .all ? "全部" : preset.rawValue,
+                        selected: criteria.year == preset
+                    ) {
+                        criteria.year = preset
+                    }
+                }
+            }
+
+            // Row 4: Sort + Rating + Unplayed
+            filterRow(title: "排序") {
+                ForEach(LibrarySortOption.allCases) { sort in
+                    filterPill(sort.displayTitle, selected: criteria.sort == sort) {
+                        criteria.sort = sort
+                    }
+                }
+                ForEach(RatingFilterPreset.allCases.filter { $0 != .all }) { rating in
+                    filterPill(rating.rawValue, selected: criteria.rating == rating) {
+                        criteria.rating = (criteria.rating == rating) ? .all : rating
+                    }
+                }
+                filterPill("仅看未看", selected: criteria.onlyUnplayed) {
+                    criteria.onlyUnplayed.toggle()
+                }
+            }
+        }
+        .padding(.vertical, 10)
+        .background(Color.secondary.opacity(0.06))
+    }
+
+    private var collapsedFilterSummary: some View {
+        Button {
+            withAnimation(.easeInOut(duration: 0.2)) { showFilterPanel = true }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "line.3.horizontal.decrease")
+                    .font(.caption.weight(.semibold))
+                Text(summaryText)
+                    .font(.caption.weight(.medium))
+                    .lineLimit(1)
+                Spacer()
+                Text("展开筛选")
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.accent)
+            }
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .background(Color.secondary.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .padding(.horizontal, horizontalPad)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var summaryText: String {
+        var parts: [String] = [activeLibrary.localizedLibraryName]
+        if let g = criteria.genre { parts.append(g) }
+        if criteria.year != .all { parts.append(criteria.year.rawValue) }
+        if criteria.rating != .all { parts.append(criteria.rating.rawValue) }
+        if criteria.onlyUnplayed { parts.append("未看") }
+        parts.append(criteria.sort.displayTitle)
+        return parts.joined(separator: " · ")
+    }
+
+    private func filterRow<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
+        HStack(spacing: 8) {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 34, alignment: .leading)
+                .padding(.leading, horizontalPad)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    content()
+                }
+                .padding(.trailing, horizontalPad)
+            }
+        }
+    }
+
+    private func filterPill(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.caption.weight(selected ? .semibold : .regular))
+                .foregroundStyle(selected ? .white : .primary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(selected ? AppTheme.accent : Color.secondary.opacity(0.12), in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Data Loading
+
+    private func loadGenres() async {
+        if appState.isDemoMode {
+            availableGenres = ["剧情", "科幻", "悬疑", "动作", "喜剧", "爱情", "动画", "奇幻"]
+            return
+        }
+        guard let server = appState.activeServer, let token = appState.activeToken else { return }
+        if let list = try? await appState.client.fetchGenres(profile: server, token: token, parentId: activeLibrary.id),
+           !list.isEmpty {
+            availableGenres = list
+        } else {
+            availableGenres = ["剧情", "喜剧", "动作", "科幻", "悬疑", "爱情", "动画", "奇幻", "犯罪", "惊悚", "战争", "纪录"]
         }
     }
 
@@ -132,6 +317,11 @@ public struct LibraryGridView: View {
     }
 
     private func loadMore() async {
+        if appState.isDemoMode {
+            items = DemoFixtures.latestItems
+            totalCount = items.count
+            return
+        }
         guard let server = appState.activeServer, let token = appState.activeToken else { return }
         isLoading = true
         errorText = nil
@@ -141,12 +331,15 @@ public struct LibraryGridView: View {
             let page = try await appState.client.fetchLibraryItems(
                 profile: server,
                 token: token,
-                parentId: library.id,
+                parentId: activeLibrary.id,
                 startIndex: items.count,
                 limit: 48,
-                sortBy: sortBy,
-                sortOrder: sortBy == "SortName" ? "Ascending" : "Descending",
-                onlyUnplayed: onlyUnplayed
+                sortBy: criteria.sort.rawValue,
+                sortOrder: criteria.sort.sortOrder,
+                onlyUnplayed: criteria.onlyUnplayed,
+                genre: criteria.genre,
+                years: criteria.year.yearsQueryValue,
+                minCommunityRating: criteria.rating.minRating
             )
             items.append(contentsOf: page.items)
             totalCount = page.totalRecordCount ?? items.count
@@ -158,16 +351,22 @@ public struct LibraryGridView: View {
     }
 }
 
+/// Smart Fuzzy + Person (Director/Actor) + Genre Search screen.
+/// Searching "新海诚", "宫崎骏", "诺兰", "周星驰", or partial/Traditional titles resolves
+/// both matching People cards and their full filmography seamlessly.
 public struct SearchView: View {
     @EnvironmentObject private var appState: AppState
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     @State private var query: String = ""
-    @State private var results: [MediaItem] = []
+    @State private var result = SmartSearchResult()
     @State private var isSearching: Bool = false
+
+    private let hotSuggestions = ["新海诚", "宫崎骏", "诺兰", "周星驰", "星际穿越", "三体", "科幻", "悬疑"]
 
     public init() {}
 
+    private var baseURL: String { appState.activeServer?.activeBaseURL ?? "" }
     private var columns: [GridItem] {
         [GridItem(.adaptive(minimum: sizeClass == .regular ? 148 : 108), spacing: 14)]
     }
@@ -175,17 +374,45 @@ public struct SearchView: View {
     public var body: some View {
         ScrollView {
             if query.trimmingCharacters(in: .whitespaces).isEmpty {
-                VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 22) {
                     if !appState.searchHistory.isEmpty {
-                        HStack {
-                            Text("最近搜索").font(.headline)
-                            Spacer()
-                            Button("清空") { appState.clearSearchHistory() }
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                Text("最近搜索").font(.headline)
+                                Spacer()
+                                Button("清空") { appState.clearSearchHistory() }
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 88), spacing: 10)], alignment: .leading, spacing: 10) {
+                                ForEach(appState.searchHistory, id: \.self) { term in
+                                    Button {
+                                        query = term
+                                    } label: {
+                                        Text(term)
+                                            .font(.subheadline)
+                                            .lineLimit(1)
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 7)
+                                            .frame(maxWidth: .infinity)
+                                            .background(Color.secondary.opacity(0.12), in: Capsule())
+                                            .foregroundStyle(.primary)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .contextMenu {
+                                        Button("删除此记录", role: .destructive) {
+                                            appState.removeSearchHistory(term)
+                                        }
+                                    }
+                                }
+                            }
                         }
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 10)], alignment: .leading, spacing: 10) {
-                            ForEach(appState.searchHistory, id: \.self) { term in
+                    }
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("热门搜索 · 支持片名 / 导演 / 演员 / 类型").font(.headline)
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 10)], alignment: .leading, spacing: 10) {
+                            ForEach(hotSuggestions, id: \.self) { term in
                                 Button {
                                     query = term
                                 } label: {
@@ -195,42 +422,104 @@ public struct SearchView: View {
                                         .padding(.horizontal, 12)
                                         .padding(.vertical, 7)
                                         .frame(maxWidth: .infinity)
-                                        .background(Color.secondary.opacity(0.12), in: Capsule())
-                                        .foregroundStyle(.primary)
+                                        .background(AppTheme.accent.opacity(0.12), in: Capsule())
+                                        .foregroundStyle(AppTheme.accent)
                                 }
                                 .buttonStyle(.plain)
-                                .contextMenu {
-                                    Button("删除此记录", role: .destructive) {
-                                        appState.removeSearchHistory(term)
-                                    }
-                                }
                             }
                         }
                     }
 
-                    EmbyEmptyStateView("搜索影视库", systemImage: "magnifyingglass", description: "输入电影、剧集或演员关键词")
-                        .padding(.top, appState.searchHistory.isEmpty ? 60 : 20)
+                    EmbyEmptyStateView(
+                        "搜片名、导演、演员或类型",
+                        systemImage: "magnifyingglass",
+                        description: "支持模糊搜索与简繁体自动识别，例如搜「新海诚」「诺兰」「铃芽」「科幻」"
+                    )
+                    .padding(.top, 12)
                 }
                 .padding()
-            } else if isSearching && results.isEmpty {
-                ProgressView("搜索中...").padding(.top, 80)
-            } else if results.isEmpty {
-                EmbyEmptyStateView("未找到相关结果", systemImage: "magnifyingglass", description: "没有找到与「\(query)」匹配的影片")
-                    .padding(.top, 80)
+            } else if isSearching && result.items.isEmpty && result.persons.isEmpty {
+                ProgressView("正在全库智能检索...").padding(.top, 80)
+            } else if result.items.isEmpty && result.persons.isEmpty {
+                EmbyEmptyStateView(
+                    "未找到相关结果",
+                    systemImage: "magnifyingglass",
+                    description: "没有找到与「\(query)」匹配的影片或影人，可以尝试更短的关键词"
+                )
+                .padding(.top, 80)
             } else {
-                LazyVGrid(columns: columns, spacing: 18) {
-                    ForEach(results) { item in
-                        NavigationLink(value: item.seriesId ?? item.id) {
-                            PosterCard(item: item, baseURL: appState.activeServer?.activeBaseURL ?? "", width: nil)
+                VStack(alignment: .leading, spacing: 18) {
+                    if let hint = result.hint {
+                        HStack(spacing: 6) {
+                            Image(systemName: "sparkles")
+                                .foregroundStyle(AppTheme.accent)
+                            Text(hint)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
                         }
-                        .buttonStyle(.plain)
+                        .padding(.horizontal)
+                    }
+
+                    // Matched Directors / Actors horizontal avatar row
+                    if !result.persons.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("相关影人").font(.headline).padding(.horizontal)
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 14) {
+                                    ForEach(result.persons) { person in
+                                        NavigationLink(destination: PersonWorksView(person: person)) {
+                                            VStack(spacing: 6) {
+                                                CachedEmbyImage(
+                                                    url: EmbyClient.imageURL(
+                                                        baseURL: baseURL,
+                                                        itemId: person.id,
+                                                        type: "Primary",
+                                                        tag: person.primaryImageTag,
+                                                        maxWidth: 200
+                                                    )
+                                                )
+                                                .frame(width: 64, height: 64)
+                                                .clipShape(Circle())
+                                                .overlay(Circle().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5))
+
+                                                Text(person.name)
+                                                    .font(.caption.weight(.semibold))
+                                                    .foregroundStyle(.primary)
+                                                    .lineLimit(1)
+                                            }
+                                            .frame(width: 76)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                                .padding(.horizontal)
+                            }
+                        }
+                    }
+
+                    // Matched Movies & Series
+                    if !result.items.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("相关影视（\(result.items.count)）")
+                                .font(.headline)
+                                .padding(.horizontal)
+                            LazyVGrid(columns: columns, spacing: 18) {
+                                ForEach(result.items) { item in
+                                    NavigationLink(value: item.seriesId ?? item.id) {
+                                        PosterCard(item: item, baseURL: baseURL, width: nil)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.horizontal)
+                        }
                     }
                 }
-                .padding()
+                .padding(.vertical)
             }
         }
         .navigationTitle("搜索")
-        .searchable(text: $query, prompt: "搜索电影、剧集、单集...")
+        .searchable(text: $query, prompt: "搜片名、导演（如新海诚）、演员、类型...")
         .onSubmit(of: .search) {
             appState.recordSearch(query)
         }
@@ -240,7 +529,7 @@ public struct SearchView: View {
         .task(id: query) {
             let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else {
-                results = []
+                result = SmartSearchResult()
                 return
             }
             try? await Task.sleep(nanoseconds: 280_000_000)
@@ -253,11 +542,15 @@ public struct SearchView: View {
         guard let server = appState.activeServer, let token = appState.activeToken else { return }
         isSearching = true
         defer { isSearching = false }
-        if let page = try? await appState.client.searchItems(profile: server, token: token, queryTerm: term) {
-            results = page.items
-            if !page.items.isEmpty {
-                appState.recordSearch(term)
-            }
+        let res = await appState.client.smartSearch(
+            profile: server,
+            token: token,
+            queryTerm: term,
+            personIndex: appState.personIndex
+        )
+        result = res
+        if !res.items.isEmpty || !res.persons.isEmpty {
+            appState.recordSearch(term)
         }
     }
 }
