@@ -11,10 +11,19 @@ on:
         required: false
         default: "true"
         type: boolean
+      runner:
+        description: "GitHub macOS 构建机池（遇到 arm64 排队拥堵时可选 macos-15-intel）"
+        required: false
+        default: "macos-15"
+        type: choice
+        options:
+          - macos-15
+          - macos-15-intel
+          - macos-14
 
 jobs:
   build-and-package:
-    runs-on: macos-15
+    runs-on: ${{ inputs.runner || 'macos-15' }}
 
     steps:
       - name: Checkout repository
