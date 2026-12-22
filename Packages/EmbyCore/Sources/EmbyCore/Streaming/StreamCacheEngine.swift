@@ -73,9 +73,9 @@ public struct StreamCacheConfig: Sendable {
 
     public init(
         blockSize: Int64 = 2 * 1024 * 1024,
-        hedgeDelaySeconds: TimeInterval = 3.0,
+        hedgeDelaySeconds: TimeInterval = 8.0,
         maxCacheBytes: UInt64 = 2 * 1_073_741_824,
-        prefetchAheadBlocks: Int = 2,
+        prefetchAheadBlocks: Int = 1,
         maxRetainedStreams: Int = 2
     ) {
         self.blockSize = max(4096, blockSize)
@@ -601,8 +601,8 @@ public actor StreamCacheEngine {
 public final class RedirectBlockingTransport: NSObject, HTTPTransport, URLSessionTaskDelegate, @unchecked Sendable {
     private lazy var session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 12
-        config.timeoutIntervalForResource = 60
+        config.timeoutIntervalForRequest = 30
+        config.timeoutIntervalForResource = 120
         return URLSession(configuration: config, delegate: self, delegateQueue: nil)
     }()
 

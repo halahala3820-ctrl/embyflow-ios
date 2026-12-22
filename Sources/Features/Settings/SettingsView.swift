@@ -253,7 +253,7 @@ public struct SettingsView: View {
                 }
                 .onChange(of: appState.preferredEngine) { _ in appState.persistState() }
 
-                Toggle("极速预加载缓存", isOn: $appState.preferLocalCacheProxy)
+                Toggle("分块代理缓存（局域网 NAS 可选）", isOn: $appState.preferLocalCacheProxy)
                     .onChange(of: appState.preferLocalCacheProxy) { _ in appState.persistState() }
 
                 Toggle("自动跳过片头", isOn: $appState.autoSkipIntro)
@@ -288,7 +288,7 @@ public struct SettingsView: View {
             } header: {
                 Text("观影偏好")
             } footer: {
-                Text("智能模式：4K HDR / 杜比视界 MKV 自动启用高清硬解；MP4 / HLS 优先原生省电播放并支持画中画。极速预加载开启后拖动进度条更跟手。")
+                Text("智能模式：4K HDR / 杜比视界 MKV 自动启用 MPVKit 硬件解码并内置 128MB 直连预读缓存（默认直连起播最快、不卡顿）；分块代理缓存建议仅在千兆局域网 NAS 环境下开启。")
             }
 
             // MARK: 4. Danmaku Preferences

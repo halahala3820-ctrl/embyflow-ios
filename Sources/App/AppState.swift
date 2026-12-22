@@ -44,7 +44,7 @@ public final class AppState: ObservableObject {
     @Published public var appearanceMode: AppAppearanceMode = .dark
     @Published public var preferredEngine: PlaybackEnginePreference = .auto
     @Published public var videoCacheLimitGB: Double = 2.0
-    @Published public var preferLocalCacheProxy: Bool = true
+    @Published public var preferLocalCacheProxy: Bool = false
     @Published public var autoSkipIntro: Bool = false
     @Published public var autoLandscapeOnPlay: Bool = true
     @Published public var longPressSpeed: Float = 2.0
@@ -352,6 +352,7 @@ public final class AppState: ObservableObject {
             let longPressSpeed: Float?
             let allowBackgroundAudio: Bool?
             let watchHistory: [WatchHistoryEntry]?
+            let proxyMigrationVersion: Int?
         }
 
         let model = Persisted(
@@ -376,7 +377,8 @@ public final class AppState: ObservableObject {
             autoLandscapeOnPlay: autoLandscapeOnPlay,
             longPressSpeed: longPressSpeed,
             allowBackgroundAudio: allowBackgroundAudio,
-            watchHistory: watchHistory
+            watchHistory: watchHistory,
+            proxyMigrationVersion: 1
         )
         if let data = try? JSONEncoder().encode(model) {
             UserDefaults.standard.set(data, forKey: defaultsKey)
@@ -410,6 +412,7 @@ public final class AppState: ObservableObject {
             let longPressSpeed: Float?
             let allowBackgroundAudio: Bool?
             let watchHistory: [WatchHistoryEntry]?
+            let proxyMigrationVersion: Int?
         }
 
         guard let data = UserDefaults.standard.data(forKey: defaultsKey),
@@ -420,7 +423,8 @@ public final class AppState: ObservableObject {
         self.activeServerId = model.activeServerId
         self.preferredEngine = model.preferredEngine
         self.videoCacheLimitGB = model.videoCacheLimitGB
-        self.preferLocalCacheProxy = model.preferLocalCacheProxy
+        let prevProxyMig = model.proxyMigrationVersion ?? 0
+        self.preferLocalCacheProxy = prevProxyMig < 1 ? false : model.preferLocalCacheProxy
         self.autoSkipIntro = model.autoSkipIntro
         let prevMig = model.danmakuMigrationVersion ?? 0
         let savedDanmu = model.danmakuAPIURL.trimmingCharacters(in: .whitespacesAndNewlines)

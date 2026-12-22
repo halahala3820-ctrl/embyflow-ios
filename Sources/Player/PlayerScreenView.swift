@@ -1597,7 +1597,8 @@ public struct PlayerScreenView: View {
                 updateNowPlayingInfo()
                 if controller.isBuffering {
                     bufferingElapsedSeconds += 1
-                    let bps = await appState.streamProxy.currentBytesPerSecond()
+                    let mpvSpeed = controller.cacheSpeedBytesPerSec
+                    let bps = mpvSpeed > 512 ? mpvSpeed : (await appState.streamProxy.currentBytesPerSecond())
                     liveNetworkSpeedText = bps > 512 ? EmbyFormatter.speed(bytesPerSecond: bps) : ""
                 } else {
                     bufferingElapsedSeconds = 0
