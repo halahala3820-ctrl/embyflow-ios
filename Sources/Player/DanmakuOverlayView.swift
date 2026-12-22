@@ -33,32 +33,58 @@ public struct DanmakuOverlayView: View {
 
     public var body: some View {
         let clamped = style.clamped()
-        let activeLayout = layout
         let baseTime = currentTime
         let playing = isPlaying
         let rate = Double(max(0.25, playbackRate))
 
         GeometryReader { geo in
+            let viewportSize = (geo.size.width > 10 && geo.size.height > 10) ? geo.size : lastViewportSize
+            let activeLayout: DanmakuTimelineLayout = {
+                if !layout.items.isEmpty || comments.isEmpty || !clamped.enabled {
+                    return layout
+                }
+                return DanmakuTimelineLayout(
+                    comments: comments,
+                    style: clamped,
+                    viewportWidth: Double(viewportSize.width),
+                    viewportHeight: Double(viewportSize.height)
+                )
+            }()
+
             ZStack {
                 Color.clear
                 if clamped.enabled && !activeLayout.items.isEmpty {
-                    TimelineView(.animation(paused: !playing)) { timeline in
-                        Canvas { context, size in
-                            let smoothMediaTime: Double
-                            if playing && abs(anchorMediaTime - baseTime) < 0.001 {
-                                let dt = max(0, min(0.75, timeline.date.timeIntervalSince(anchorWallTime)))
-                                smoothMediaTime = anchorMediaTime + dt * rate
-                            } else {
-                                smoothMediaTime = baseTime
+                    if playing {
+                        TimelineView(.animation) { timeline in
+                            Canvas { context, size in
+                                let smoothMediaTime: Double
+                                if abs(anchorMediaTime - baseTime) < 0.001 {
+                                    let dt = max(0, min(0.75, timeline.date.timeIntervalSince(anchorWallTime)))
+                                    smoothMediaTime = anchorMediaTime + dt * rate
+                                } else {
+                                    smoothMediaTime = baseTime
+                                }
+                                drawDanmaku(
+                                    in: &context,
+                                    size: size,
+                                    layout: activeLayout,
+                                    mediaTime: smoothMediaTime,
+                                    clamped: clamped
+                                )
                             }
+                            .frame(width: geo.size.width, height: geo.size.height)
+                        }
+                    } else {
+                        Canvas { context, size in
                             drawDanmaku(
                                 in: &context,
                                 size: size,
                                 layout: activeLayout,
-                                mediaTime: smoothMediaTime,
+                                mediaTime: baseTime,
                                 clamped: clamped
                             )
                         }
+                        .frame(width: geo.size.width, height: geo.size.height)
                     }
                 }
             }
@@ -68,19 +94,19 @@ public struct DanmakuOverlayView: View {
                 lastViewportSize = sz
                 anchorMediaTime = currentTime
                 anchorWallTime = Date()
-                rebuildLayout(viewportSize: sz)
+                rebuildLayout(comments: comments, style: style, viewportSize: sz)
             }
             .onChange(of: geo.size) { newSize in
                 guard newSize.width > 10, newSize.height > 10 else { return }
                 guard abs(newSize.width - lastViewportSize.width) > 8 || abs(newSize.height - lastViewportSize.height) > 8 else { return }
                 lastViewportSize = newSize
-                rebuildLayout(viewportSize: newSize)
+                rebuildLayout(comments: comments, style: style, viewportSize: newSize)
             }
-            .onChange(of: comments) { _ in
-                rebuildLayout(viewportSize: lastViewportSize)
+            .onChange(of: comments) { newComments in
+                rebuildLayout(comments: newComments, style: style, viewportSize: viewportSize)
             }
-            .onChange(of: style) { _ in
-                rebuildLayout(viewportSize: lastViewportSize)
+            .onChange(of: style) { newStyle in
+                rebuildLayout(comments: comments, style: newStyle, viewportSize: viewportSize)
             }
             .onChange(of: currentTime) { newTime in
                 anchorMediaTime = newTime
@@ -97,10 +123,10 @@ public struct DanmakuOverlayView: View {
         }
     }
 
-    private func rebuildLayout(viewportSize: CGSize) {
+    private func rebuildLayout(comments sourceComments: [DanmakuComment], style sourceStyle: DanmakuStyle, viewportSize: CGSize) {
         layout = DanmakuTimelineLayout(
-            comments: comments,
-            style: style,
+            comments: sourceComments,
+            style: sourceStyle,
             viewportWidth: Double(viewportSize.width),
             viewportHeight: Double(viewportSize.height)
         )
