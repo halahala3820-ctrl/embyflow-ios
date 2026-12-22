@@ -3,6 +3,7 @@ import UIKit
 import AVFoundation
 import AVKit
 import QuartzCore
+import Metal
 import EmbyCore
 
 #if canImport(Libmpv)
@@ -83,6 +84,7 @@ public final class DualEngineController: ObservableObject {
     @Published public private(set) var playbackRate: Float = 1.0
     @Published public private(set) var aspectMode: VideoAspectMode = .fit
     @Published public private(set) var decodedVideoSummary: String?
+    @Published public private(set) var mpvHostRevision: Int = 0
     public var allowBackgroundAudio: Bool = false {
         didSet {
             mpvHost?.setAllowBackgroundAudio(allowBackgroundAudio)
@@ -94,15 +96,20 @@ public final class DualEngineController: ObservableObject {
     }
 
     public var onPlaybackEnded: (() -> Void)?
+    public var onLoadFailed: ((String) -> Void)?
 
     // AVPlayer backend state
     let avPlayer = AVPlayer()
     var pipController: AVPictureInPictureController?
     private var avTimeObserver: Any?
     private var avEndObserver: NSObjectProtocol?
+    private var avStatusObservation: NSKeyValueObservation?
 
-    // MPVKit backend controller (created lazily when MPVKit engine is chosen)
+    // MPVKit backend controller & last load request (for automatic black-screen `vo=gpu` fallback)
     fileprivate var mpvHost: MPVEngineHost?
+    private var lastMPVLoadParams: (url: URL, headers: [String: String], audioId: Int?, subtitleId: Int?, externalSub: URL?, duration: Double)?
+    private var usingFallbackGPU: Bool = false
+    private var lastObservedTimePos: Double = -1
 
     public init() {}
 
@@ -131,12 +138,14 @@ public final class DualEngineController: ObservableObject {
         activeEngine = engine
         duration = max(1, fallbackDuration)
         currentTime = max(0, startSeconds)
+        lastObservedTimePos = -1
         isBuffering = true
         decodedVideoSummary = nil
 
         switch engine {
         case .mpvKit:
             #if canImport(Libmpv)
+            lastMPVLoadParams = (url, headers, initialAudioMpvId, initialSubtitleMpvId, externalSubtitleURL, fallbackDuration)
             let host = ensureMPVHost()
             isPlaying = true
             host.setAspectMode(aspectMode)
@@ -153,6 +162,7 @@ public final class DualEngineController: ObservableObject {
             loadAVPlayer(url: url, headers: headers, startSeconds: startSeconds)
             #endif
         case .avPlayer:
+            lastMPVLoadParams = nil
             loadAVPlayer(url: url, headers: headers, startSeconds: startSeconds)
         }
     }
@@ -261,6 +271,8 @@ public final class DualEngineController: ObservableObject {
         stopInternal()
         mpvHost?.destroy()
         mpvHost = nil
+        lastMPVLoadParams = nil
+        usingFallbackGPU = false
     }
 
     // MARK: - AVPlayer Backend
@@ -268,6 +280,21 @@ public final class DualEngineController: ObservableObject {
     private func loadAVPlayer(url: URL, headers: [String: String], startSeconds: Double) {
         let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
         let item = AVPlayerItem(asset: asset)
+        avStatusObservation = item.observe(\.status, options: [.new]) { [weak self] observedItem, _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if observedItem.status == .failed {
+                    self.isBuffering = false
+                    self.isPlaying = false
+                    let msg = observedItem.error?.localizedDescription ?? "原生播放器加载失败"
+                    self.onLoadFailed?(msg)
+                } else if observedItem.status == .readyToPlay {
+                    if self.avPlayer.timeControlStatus == .playing {
+                        self.isBuffering = false
+                    }
+                }
+            }
+        }
         avPlayer.replaceCurrentItem(with: item)
 
         let interval = CMTime(seconds: 0.5, preferredTimescale: 600)
@@ -323,6 +350,8 @@ public final class DualEngineController: ObservableObject {
     }
 
     private func stopInternal(pauseMPV: Bool = true) {
+        avStatusObservation?.invalidate()
+        avStatusObservation = nil
         if let obs = avTimeObserver {
             avPlayer.removeTimeObserver(obs)
             avTimeObserver = nil
@@ -341,16 +370,44 @@ public final class DualEngineController: ObservableObject {
 
     fileprivate func ensureMPVHost() -> MPVEngineHost {
         if let existing = mpvHost { return existing }
-        let host = MPVEngineHost { [weak self] update in
+        let host = MPVEngineHost(useFallbackGPU: usingFallbackGPU) { [weak self] update in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 switch update {
-                case .timePos(let t): self.currentTime = t
+                case .timePos(let t):
+                    self.currentTime = t
+                    if self.lastObservedTimePos >= 0 && t > self.lastObservedTimePos + 0.08 && self.isBuffering {
+                        self.isBuffering = false
+                    }
+                    self.lastObservedTimePos = t
                 case .duration(let d): if d > 1 { self.duration = d }
                 case .paused(let p): self.isPlaying = !p
                 case .buffering(let b): self.isBuffering = b
                 case .cacheDuration(let c): self.bufferedSeconds = max(0, c)
                 case .videoStats(let summary): self.decodedVideoSummary = summary
+                case .loadFailed(let reason):
+                    self.isBuffering = false
+                    self.isPlaying = false
+                    self.onLoadFailed?(reason)
+                case .videoOutputFailed:
+                    // Stage-2 automatic black-screen recovery: rebuild MPV host with classic `vo=gpu` + `videotoolbox-copy`
+                    guard !self.usingFallbackGPU, let params = self.lastMPVLoadParams else { return }
+                    self.usingFallbackGPU = true
+                    let resumeAt = self.currentTime
+                    self.mpvHost?.destroy()
+                    self.mpvHost = nil
+                    self.mpvHostRevision += 1
+                    let rebuilt = self.ensureMPVHost()
+                    rebuilt.setAspectMode(self.aspectMode)
+                    rebuilt.load(
+                        url: params.url,
+                        headers: params.headers,
+                        startSeconds: resumeAt,
+                        audioId: params.audioId,
+                        subtitleId: params.subtitleId,
+                        externalSubtitleURL: params.externalSub,
+                        rate: self.playbackRate
+                    )
                 case .eof:
                     self.isPlaying = false
                     self.onPlaybackEnded?()
@@ -372,6 +429,8 @@ fileprivate enum MPVEventUpdate: Sendable {
     case buffering(Bool)
     case cacheDuration(Double)
     case videoStats(String)
+    case loadFailed(String)
+    case videoOutputFailed
     case eof
 }
 
@@ -379,6 +438,8 @@ fileprivate final class MPVEngineHost: NSObject, @unchecked Sendable {
     let metalLayer = MPVMetalLayer()
     private let queue = DispatchQueue(label: "com.embyflow.mpv", qos: .userInitiated)
     private let onUpdate: @Sendable (MPVEventUpdate) -> Void
+    private let useFallbackGPU: Bool
+    private let supportsEDR: Bool
     private var allowBackgroundAudio: Bool = false
 
     func setAllowBackgroundAudio(_ allow: Bool) {
@@ -395,19 +456,20 @@ fileprivate final class MPVEngineHost: NSObject, @unchecked Sendable {
     private var currentSubScale: Double = 1.0
     private var currentSubDelay: Double = 0.0
     private var currentSubPos: Int = 96
+    private var voConfigured: Bool = false
+    private var videoWidth: Int64 = 0
+    private var playbackStartPos: Double?
+    private var videoRecoveryStage: Int = 0
     #endif
 
-    init(onUpdate: @escaping @Sendable (MPVEventUpdate) -> Void) {
+    init(useFallbackGPU: Bool = false, onUpdate: @escaping @Sendable (MPVEventUpdate) -> Void) {
+        self.useFallbackGPU = useFallbackGPU
+        self.supportsEDR = UIScreen.main.potentialEDRHeadroom > 1.05
         self.onUpdate = onUpdate
         super.init()
         let scale = UIScreen.main.nativeScale
-        let screenBounds = UIScreen.main.bounds
+        metalLayer.device = MTLCreateSystemDefaultDevice()
         metalLayer.contentsScale = scale
-        metalLayer.frame = screenBounds
-        metalLayer.drawableSize = CGSize(
-            width: max(2, (screenBounds.width * scale).rounded()),
-            height: max(2, (screenBounds.height * scale).rounded())
-        )
         metalLayer.framebufferOnly = true
         metalLayer.backgroundColor = UIColor.black.cgColor
 
@@ -428,16 +490,18 @@ fileprivate final class MPVEngineHost: NSObject, @unchecked Sendable {
 
             var layerRef = self.metalLayer
             mpv_set_option(handle, "wid", MPV_FORMAT_INT64, &layerRef)
-            mpv_set_option_string(handle, "vo", "gpu-next")
+            // Primary: modern MoltenVK `gpu-next` without brittle forced FBO/EDR on SDR iPads.
+            // Automatic Stage-2 fallback: classic `vo=gpu` + `videotoolbox-copy` if an exotic encode ever fails VO!
+            mpv_set_option_string(handle, "vo", self.useFallbackGPU ? "gpu" : "gpu-next")
             mpv_set_option_string(handle, "gpu-api", "vulkan")
             mpv_set_option_string(handle, "gpu-context", "moltenvk")
-            mpv_set_option_string(handle, "hwdec", "videotoolbox")
-            mpv_set_option_string(handle, "hwdec-codecs", "all")
-            // 16-bit half-float FBO + Mitchell crisp 4K downscaling + HDR/EDR colorspace hint
-            mpv_set_option_string(handle, "fbo-format", "rgba16hf")
-            mpv_set_option_string(handle, "target-colorspace-hint", "yes")
-            mpv_set_option_string(handle, "tone-mapping", "spline")
-            mpv_set_option_string(handle, "dscale", "mitchell")
+            mpv_set_option_string(handle, "hwdec", self.useFallbackGPU ? "videotoolbox-copy" : "videotoolbox")
+            mpv_set_option_string(handle, "hwdec-codecs", self.useFallbackGPU ? "h264,hevc" : "h264,hevc,vp9,av1")
+            if !self.useFallbackGPU {
+                mpv_set_option_string(handle, "target-colorspace-hint", self.supportsEDR ? "yes" : "no")
+                mpv_set_option_string(handle, "tone-mapping", "spline")
+                mpv_set_option_string(handle, "dscale", "mitchell")
+            }
             mpv_set_option_string(handle, "scale", "bilinear")
             mpv_set_option_string(handle, "cscale", "bilinear")
             mpv_set_option_string(handle, "video-sync", "audio")
@@ -445,12 +509,14 @@ fileprivate final class MPVEngineHost: NSObject, @unchecked Sendable {
             mpv_set_option_string(handle, "subs-match-os-language", "yes")
             mpv_set_option_string(handle, "subs-fallback", "yes")
             mpv_set_option_string(handle, "keep-open", "yes")
+            mpv_set_option_string(handle, "network-timeout", "15")
             mpv_set_option_string(handle, "demuxer-max-bytes", "96MiB")
             mpv_set_option_string(handle, "demuxer-max-back-bytes", "48MiB")
 
             guard mpv_initialize(handle) >= 0 else {
                 mpv_terminate_destroy(handle)
                 self.mpv = nil
+                self.onUpdate(.loadFailed("播放器视频渲染引擎初始化失败"))
                 return
             }
 
@@ -463,6 +529,8 @@ fileprivate final class MPVEngineHost: NSObject, @unchecked Sendable {
             mpv_observe_property(handle, 4, "paused-for-cache", MPV_FORMAT_FLAG)
             mpv_observe_property(handle, 5, "demuxer-cache-duration", MPV_FORMAT_DOUBLE)
             mpv_observe_property(handle, 6, "eof-reached", MPV_FORMAT_FLAG)
+            mpv_observe_property(handle, 7, "vo-configured", MPV_FORMAT_FLAG)
+            mpv_observe_property(handle, 8, "video-params/w", MPV_FORMAT_INT64)
 
             let ctx = UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque())
             mpv_set_wakeup_callback(handle, { rawCtx in
@@ -510,7 +578,14 @@ fileprivate final class MPVEngineHost: NSObject, @unchecked Sendable {
                     mpv_set_option_string(handle, "start", "0")
                 }
 
+                // Reset video health tracking for this load
+                self.voConfigured = false
+                self.videoWidth = 0
+                self.playbackStartPos = nil
+                self.videoRecoveryStage = 0
+
                 // Always guarantee video track is enabled (fixes audio-only black screen after background/switch)
+                mpv_set_property_string(handle, "hwdec", self.useFallbackGPU ? "videotoolbox-copy" : "videotoolbox")
                 mpv_set_property_string(handle, "vid", "auto")
                 mpv_set_property_string(handle, "aid", audioId.map(String.init) ?? "auto")
                 mpv_set_property_string(handle, "sid", subtitleId.map(String.init) ?? "no")
@@ -727,7 +802,7 @@ fileprivate final class MPVEngineHost: NSObject, @unchecked Sendable {
                 let event = eventPtr.pointee
                 if event.event_id == MPV_EVENT_NONE { break }
 
-                if event.event_id == MPV_EVENT_FILE_LOADED || event.event_id == MPV_EVENT_PLAYBACK_RESTART {
+                if event.event_id == MPV_EVENT_FILE_LOADED || event.event_id == MPV_EVENT_PLAYBACK_RESTART || event.event_id == MPV_EVENT_VIDEO_RECONFIG {
                     if event.event_id == MPV_EVENT_FILE_LOADED, let extSub = self.pendingExternalSubtitleURL {
                         self.pendingExternalSubtitleURL = nil
                         self.runCommand(["sub-add", extSub.absoluteString, "select"])
@@ -738,13 +813,37 @@ fileprivate final class MPVEngineHost: NSObject, @unchecked Sendable {
                     }
                     self.onUpdate(.buffering(false))
                     self.emitCurrentVideoStats(handle: handle)
+                } else if event.event_id == MPV_EVENT_END_FILE, let dataPtr = event.data {
+                    let endInfo = dataPtr.assumingMemoryBound(to: mpv_event_end_file.self).pointee
+                    if endInfo.reason == MPV_END_FILE_REASON_ERROR {
+                        self.onUpdate(.loadFailed("视频流加载失败（错误码 \(endInfo.error)）"))
+                    } else if endInfo.reason == MPV_END_FILE_REASON_EOF {
+                        self.onUpdate(.eof)
+                    }
                 } else if event.event_id == MPV_EVENT_PROPERTY_CHANGE, let dataPtr = event.data {
                     let prop = dataPtr.assumingMemoryBound(to: mpv_event_property.self).pointee
                     let name = String(cString: prop.name)
                     if prop.format == MPV_FORMAT_DOUBLE, let valPtr = prop.data {
                         let val = valPtr.assumingMemoryBound(to: Double.self).pointee
                         switch name {
-                        case "time-pos": self.onUpdate(.timePos(val))
+                        case "time-pos":
+                            self.onUpdate(.timePos(val))
+                            if self.playbackStartPos == nil {
+                                self.playbackStartPos = val
+                            }
+                            let elapsedSinceStart = val - (self.playbackStartPos ?? val)
+                            // Automatic black-screen self-healing: audio advancing, but VO never configured / video width == 0!
+                            if (!self.voConfigured || self.videoWidth == 0) {
+                                if elapsedSinceStart >= 1.2 && self.videoRecoveryStage == 0 {
+                                    self.videoRecoveryStage = 1
+                                    mpv_set_property_string(handle, "hwdec", "no")
+                                    mpv_set_property_string(handle, "vid", "no")
+                                    mpv_set_property_string(handle, "vid", "auto")
+                                } else if elapsedSinceStart >= 3.2 && self.videoRecoveryStage == 1 {
+                                    self.videoRecoveryStage = 2
+                                    self.onUpdate(.videoOutputFailed)
+                                }
+                            }
                         case "duration": self.onUpdate(.duration(val))
                         case "demuxer-cache-duration": self.onUpdate(.cacheDuration(val))
                         default: break
@@ -755,7 +854,16 @@ fileprivate final class MPVEngineHost: NSObject, @unchecked Sendable {
                         case "pause": self.onUpdate(.paused(flag))
                         case "paused-for-cache": self.onUpdate(.buffering(flag))
                         case "eof-reached": if flag { self.onUpdate(.eof) }
+                        case "vo-configured":
+                            self.voConfigured = flag
+                            if flag { self.emitCurrentVideoStats(handle: handle) }
                         default: break
+                        }
+                    } else if prop.format == MPV_FORMAT_INT64, let valPtr = prop.data {
+                        let val = valPtr.assumingMemoryBound(to: Int64.self).pointee
+                        if name == "video-params/w" {
+                            self.videoWidth = val
+                            if val > 0 { self.emitCurrentVideoStats(handle: handle) }
                         }
                     }
                 }
@@ -778,6 +886,7 @@ public struct DualEngineSurfaceView: View {
         switch controller.activeEngine {
         case .mpvKit:
             MPVHostContainerRepresentable(host: controller.ensureMPVHost())
+                .id(controller.mpvHostRevision)
         case .avPlayer:
             AVPlayerSurfaceRepresentable(
                 player: controller.avPlayer,
@@ -811,7 +920,7 @@ private final class MPVMetalContainerView: UIView {
     init(metalLayer: MPVMetalLayer, onValidBoundsReady: @escaping () -> Void) {
         self.metalLayer = metalLayer
         self.onValidBoundsReady = onValidBoundsReady
-        super.init(frame: UIScreen.main.bounds)
+        super.init(frame: .zero)
         backgroundColor = .black
         layer.addSublayer(metalLayer)
     }
@@ -820,13 +929,21 @@ private final class MPVMetalContainerView: UIView {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        setNeedsLayout()
+        if window != nil {
+            setNeedsLayout()
+            layoutIfNeeded()
+        }
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        guard bounds.width > 1, bounds.height > 1 else { return }
-        let scale = window?.screen.nativeScale ?? UIScreen.main.nativeScale
+        // CRITICAL: Never initialize MoltenVK before this view is attached to a live UIWindow with valid bounds!
+        // Attaching while `window == nil` (during fullScreenCover pre-layout) causes audio-only black screens on iPad.
+        guard let win = window, bounds.width > 1, bounds.height > 1 else { return }
+        if metalLayer.superlayer !== self.layer {
+            self.layer.addSublayer(metalLayer)
+        }
+        let scale = win.screen.nativeScale
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         metalLayer.contentsScale = scale
@@ -839,7 +956,14 @@ private final class MPVMetalContainerView: UIView {
 
         if !hasAttached {
             hasAttached = true
-            onValidBoundsReady()
+            // Dispatch onto next main runloop tick so CoreAnimation commits the layer into the window render tree first
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.window != nil else {
+                    self?.hasAttached = false
+                    return
+                }
+                self.onValidBoundsReady()
+            }
         }
     }
 }

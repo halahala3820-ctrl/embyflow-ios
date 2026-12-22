@@ -376,10 +376,16 @@ public struct LibraryGridView: View {
             items.append(contentsOf: fresh)
             totalCount = page.totalMatchedCount
             hasMore = page.hasMore && !fresh.isEmpty
+        } catch is CancellationError {
+            return
+        } catch let urlErr as URLError where urlErr.code == .cancelled {
+            return
         } catch EmbyError.unauthorized {
             appState.handleUnauthorized()
         } catch {
-            errorText = error.localizedDescription
+            if !Task.isCancelled {
+                errorText = error.localizedDescription
+            }
         }
     }
 }

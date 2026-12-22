@@ -208,7 +208,13 @@ public struct MediaSource: Codable, Identifiable, Hashable, Sendable {
         if enhancedContainers.contains(c) { return true }
 
         let enhancedVideo: Set<String> = ["vp8", "vp9", "av1", "mpeg2video", "vc1"]
-        if videoStreams.contains(where: { enhancedVideo.contains(($0.codec ?? "").lowercased()) }) {
+        if videoStreams.contains(where: { stream in
+            if enhancedVideo.contains((stream.codec ?? "").lowercased()) {
+                return true
+            }
+            let range = (stream.videoRangeType ?? stream.videoRange ?? "").uppercased()
+            return range.contains("DOVI") || range.contains("DOLBY") || range.contains("HDR")
+        }) {
             return true
         }
 

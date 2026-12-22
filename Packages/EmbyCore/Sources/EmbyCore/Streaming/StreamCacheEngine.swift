@@ -114,6 +114,7 @@ public actor StreamCacheEngine {
     private var config: StreamCacheConfig
 
     private var streams: [String: RegisteredStream] = [:]
+    private var inflightMetadata: [String: Task<StreamMetadata, Error>] = [:]
     private var inflightBlocks: [String: Task<Data, Error>] = [:]
     private var prefetchTasks: [String: Task<Void, Never>] = [:]
 
@@ -176,9 +177,11 @@ public actor StreamCacheEngine {
         streams[key]
     }
 
-    /// Discovers total length & caches 302 landing URL with a minimal 1-byte Range probe.
+    /// Discovers total length & caches 302 landing URL with single-flight deduplication.
+    /// Prefers header-only `GET Range: bytes=0-0` (100% OOM-safe via `session.bytes(for:)` and compatible with
+    /// 302 cloud-drive CDNs that drop or block `HEAD`), falling back to `HEAD` only if needed.
     public func ensureMetadata(streamKey: String) async throws -> StreamMetadata {
-        guard var stream = streams[streamKey] else {
+        guard let stream = streams[streamKey] else {
             throw EmbyError.status(404, "未注册的视频流会话")
         }
         if let total = stream.totalLength, total > 0 {
@@ -188,34 +191,56 @@ public actor StreamCacheEngine {
                 resolvedURL: stream.resolvedURL ?? stream.upstreamURL
             )
         }
-
-        // 1. Prefer HEAD probe (zero body bytes, 100% safe even on CDNs that ignore Range and return 200 OK!)
-        var finalURL: URL?
-        var totalLength: Int64?
-        if let (headURL, headResp, _) = try? await fetchWithSafeRedirects(
-            url: stream.resolvedURL ?? stream.upstreamURL,
-            method: "HEAD",
-            range: nil,
-            policy: stream.tokenPolicy
-        ), (200...299).contains(headResp.statusCode),
-           let headLen = Self.extractTotalLength(from: headResp), headLen > 0 {
-            finalURL = headURL
-            totalLength = headLen
+        if let existing = inflightMetadata[streamKey] {
+            return try await existing.value
         }
 
-        // 2. Fallback to minimal 1-byte Range GET if server returns 405 or omits Content-Length on HEAD
+        let task = Task<StreamMetadata, Error> {
+            try await self.probeMetadataOnce(streamKey: streamKey)
+        }
+        inflightMetadata[streamKey] = task
+        do {
+            let meta = try await task.value
+            inflightMetadata.removeValue(forKey: streamKey)
+            return meta
+        } catch {
+            inflightMetadata.removeValue(forKey: streamKey)
+            throw error
+        }
+    }
+
+    private func probeMetadataOnce(streamKey: String) async throws -> StreamMetadata {
+        guard var stream = streams[streamKey] else {
+            throw EmbyError.status(404, "未注册的视频流会话")
+        }
+
+        // 1. Primary: header-only GET `Range: bytes=0-0` (works on 100% of 302 cloud-drive CDNs where HEAD stalls/403s)
+        var finalURL: URL?
+        var totalLength: Int64?
+        if let (probeURL, response, _) = try? await fetchWithSafeRedirects(
+            url: stream.resolvedURL ?? stream.upstreamURL,
+            method: "GET",
+            range: "bytes=0-0",
+            policy: stream.tokenPolicy
+        ), (200...299).contains(response.statusCode),
+           let len = Self.extractTotalLength(from: response), len > 0 {
+            finalURL = probeURL
+            totalLength = len
+        }
+
+        // 2. Fallback: HEAD probe if GET 0-0 didn't expose length
         if totalLength == nil {
-            let (probeURL, response, _) = try await fetchWithSafeRedirects(
+            let (headURL, headResp, _) = try await fetchWithSafeRedirects(
                 url: stream.resolvedURL ?? stream.upstreamURL,
-                method: "GET",
-                range: "bytes=0-0",
+                method: "HEAD",
+                range: nil,
                 policy: stream.tokenPolicy
             )
-            guard (200...299).contains(response.statusCode) else {
-                throw EmbyError.status(response.statusCode, "视频流元数据探测失败")
+            guard (200...299).contains(headResp.statusCode) else {
+                throw EmbyError.status(headResp.statusCode, "视频流元数据探测失败")
             }
-            finalURL = probeURL
-            totalLength = Self.extractTotalLength(from: response)
+            finalURL = headURL
+            totalLength = Self.extractTotalLength(from: headResp)
         }
 
         guard let resolved = finalURL, let total = totalLength, total > 0 else {
@@ -576,8 +601,8 @@ public actor StreamCacheEngine {
 public final class RedirectBlockingTransport: NSObject, HTTPTransport, URLSessionTaskDelegate, @unchecked Sendable {
     private lazy var session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 25
-        config.timeoutIntervalForResource = 120
+        config.timeoutIntervalForRequest = 12
+        config.timeoutIntervalForResource = 60
         return URLSession(configuration: config, delegate: self, delegateQueue: nil)
     }()
 

@@ -11,6 +11,7 @@ public actor LocalStreamProxy {
 
     private var listener: NWListener?
     private var listeningPort: UInt16 = 0
+    private var isListenerReady: Bool = false
     private var recentByteSamples: [(time: Date, bytes: Int)] = []
 
     public init(cacheDirectory: URL, diagnostics: DiagnosticHub = .shared) {
@@ -26,7 +27,18 @@ public actor LocalStreamProxy {
     }
 
     public func start() async {
-        guard listener == nil else { return }
+        if listener != nil && isListenerReady && listeningPort > 0 {
+            return
+        }
+        // Cleanly tear down any dead/background-killed listener before restarting!
+        if let stale = listener {
+            stale.stateUpdateHandler = nil
+            stale.newConnectionHandler = nil
+            stale.cancel()
+            listener = nil
+            listeningPort = 0
+            isListenerReady = false
+        }
         do {
             let params = NWParameters.tcp
             params.requiredLocalEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: .any)
@@ -36,12 +48,23 @@ public actor LocalStreamProxy {
             let queue = DispatchQueue(label: "com.embyflow.streamproxy")
             nwListener.newConnectionHandler = { [weak self] connection in
                 guard let self else { return }
-                Task { await self.handleConnection(connection) }
+                Task.detached(priority: .userInitiated) {
+                    self.handleConnectionNonisolated(connection)
+                }
             }
             nwListener.stateUpdateHandler = { [weak self] state in
                 guard let self else { return }
-                if case .ready = state, let port = nwListener.port?.rawValue {
-                    Task { await self.setListeningPort(port) }
+                switch state {
+                case .ready:
+                    if let port = nwListener.port?.rawValue {
+                        Task { await self.setListeningPort(port) }
+                    }
+                case .failed, .cancelled:
+                    // iOS tears down loopback NWListener when app suspends in background!
+                    // Clear dead listener state immediately so the next playback auto-restarts cleanly.
+                    Task { await self.handleListenerStopped(nwListener) }
+                default:
+                    break
                 }
             }
             nwListener.start(queue: queue)
@@ -52,8 +75,17 @@ public actor LocalStreamProxy {
 
     private func setListeningPort(_ port: UInt16) async {
         listeningPort = port
+        isListenerReady = true
         await diagnostics.updateProxy { $0.listeningPort = port }
         await diagnostics.log(.info, category: "Proxy", "本地分块代理已就绪：127.0.0.1:\(port)")
+    }
+
+    private func handleListenerStopped(_ stopped: NWListener) async {
+        guard listener === stopped else { return }
+        listener = nil
+        listeningPort = 0
+        isListenerReady = false
+        await diagnostics.updateProxy { $0.listeningPort = 0 }
     }
 
     public func updateMaxCacheBytes(_ bytes: UInt64) async {
@@ -66,11 +98,15 @@ public actor LocalStreamProxy {
         token: String,
         fileExtension: String?
     ) async -> URL? {
-        if listeningPort == 0 {
+        if !isListenerReady || listeningPort == 0 {
             await start()
-            try? await Task.sleep(nanoseconds: 120_000_000)
+            // Wait up to 800ms for NWListener `.ready` port binding
+            for _ in 0..<16 {
+                if isListenerReady && listeningPort > 0 { break }
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
         }
-        guard listeningPort > 0 else { return nil }
+        guard isListenerReady && listeningPort > 0 else { return nil }
 
         let key = await engine.registerStream(
             upstreamURL: upstreamURL,
@@ -125,7 +161,7 @@ public actor LocalStreamProxy {
         }
     }
 
-    private func handleConnection(_ connection: NWConnection) {
+    private nonisolated func handleConnectionNonisolated(_ connection: NWConnection) {
         let cancelBox = ConnectionCancelBox()
         connection.stateUpdateHandler = { state in
             switch state {
@@ -142,20 +178,22 @@ public actor LocalStreamProxy {
                 connection.cancel()
                 return
             }
-            Task { await self.processHTTPRequest(data: data, connection: connection, cancelBox: cancelBox) }
+            Task.detached(priority: .userInitiated) {
+                await self.processHTTPRequestNonisolated(data: data, connection: connection, cancelBox: cancelBox)
+            }
         }
     }
 
-    private func processHTTPRequest(data: Data, connection: NWConnection, cancelBox: ConnectionCancelBox) async {
+    private nonisolated func processHTTPRequestNonisolated(data: Data, connection: NWConnection, cancelBox: ConnectionCancelBox) async {
         guard let raw = String(data: data, encoding: .utf8),
               let firstLine = raw.components(separatedBy: "\r\n").first else {
-            sendSimpleResponse(connection: connection, status: "400 Bad Request")
+            sendSimpleResponseNonisolated(connection: connection, status: "400 Bad Request")
             return
         }
 
         let parts = firstLine.split(separator: " ")
         guard parts.count >= 2 else {
-            sendSimpleResponse(connection: connection, status: "400 Bad Request")
+            sendSimpleResponseNonisolated(connection: connection, status: "400 Bad Request")
             return
         }
 
@@ -163,7 +201,7 @@ public actor LocalStreamProxy {
         let path = String(parts[1])
         let segments = path.split(separator: "/")
         guard path.hasPrefix("/v/"), segments.count >= 2 else {
-            sendSimpleResponse(connection: connection, status: "404 Not Found")
+            sendSimpleResponseNonisolated(connection: connection, status: "404 Not Found")
             return
         }
         let key = String(segments[1])
@@ -178,7 +216,7 @@ public actor LocalStreamProxy {
             let meta = try await engine.ensureMetadata(streamKey: key)
             guard !cancelBox.isCancelled else { return }
             guard let range = HTTPRangeSpec.parse(rangeHeader, totalLength: meta.totalLength) else {
-                sendSimpleResponse(
+                sendSimpleResponseNonisolated(
                     connection: connection,
                     status: "416 Range Not Satisfiable",
                     extraHeaders: "Content-Range: bytes */\(meta.totalLength)\r\n"
@@ -199,14 +237,14 @@ public actor LocalStreamProxy {
                 connection.cancel()
                 return
             }
-            try await sendData(headerData, on: connection)
+            try await sendDataNonisolated(headerData, on: connection)
 
             if method == "HEAD" {
                 connection.cancel()
                 return
             }
 
-            // Stream block-by-block through StreamCacheEngine; exit immediately if player cancels socket on seek!
+            // Stream block-by-block in parallel across sockets without blocking the LocalStreamProxy actor!
             let blockSize: Int64 = 2 * 1024 * 1024
             var cursor = range.start
             while cursor <= range.end && !cancelBox.isCancelled {
@@ -218,20 +256,20 @@ public actor LocalStreamProxy {
                 let available = blockData.count - offset
                 if available <= 0 { break }
                 let needed = Int(min(Int64(available), range.end - cursor + 1))
-                try await sendData(blockData.subdata(in: offset..<(offset + needed)), on: connection)
-                recordDeliveredBytes(needed)
+                try await sendDataNonisolated(blockData.subdata(in: offset..<(offset + needed)), on: connection)
+                await recordDeliveredBytes(needed)
                 cursor += Int64(needed)
             }
             connection.cancel()
         } catch {
             if !cancelBox.isCancelled {
                 await diagnostics.log(.warn, category: "Proxy", "代理响应失败：\(error.localizedDescription)")
-                sendSimpleResponse(connection: connection, status: "502 Bad Gateway")
+                sendSimpleResponseNonisolated(connection: connection, status: "502 Bad Gateway")
             }
         }
     }
 
-    private func sendData(_ data: Data, on connection: NWConnection) async throws {
+    private nonisolated func sendDataNonisolated(_ data: Data, on connection: NWConnection) async throws {
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
             connection.send(content: data, completion: .contentProcessed { error in
                 if let error { cont.resume(throwing: error) }
@@ -240,7 +278,7 @@ public actor LocalStreamProxy {
         }
     }
 
-    private func sendSimpleResponse(connection: NWConnection, status: String, extraHeaders: String = "") {
+    private nonisolated func sendSimpleResponseNonisolated(connection: NWConnection, status: String, extraHeaders: String = "") {
         let raw = "HTTP/1.1 \(status)\r\n\(extraHeaders)Content-Length: 0\r\nConnection: close\r\n\r\n"
         connection.send(content: raw.data(using: .utf8), completion: .contentProcessed { _ in
             connection.cancel()

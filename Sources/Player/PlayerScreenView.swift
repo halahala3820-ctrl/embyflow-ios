@@ -57,6 +57,9 @@ public struct PlayerScreenView: View {
     @State private var nextEpisodeCountdownTask: Task<Void, Never>?
     @State private var dismissedNextCountdown: Bool = false
     @State private var didAutoRotateLandscape: Bool = false
+    @State private var bypassProxyForCurrentItem: Bool = false
+    @State private var hasAutoRetriedDirect: Bool = false
+    @State private var startupWatchdogTask: Task<Void, Never>?
 
     @State private var gestureHint: String?
     @State private var meterHUD: PlayerMeterHUD?
@@ -373,8 +376,17 @@ public struct PlayerScreenView: View {
                     Text(errorMessage)
                         .foregroundStyle(.white)
                         .multilineTextAlignment(.center)
-                    Button("关闭播放器") { closePlayer() }
+                    HStack(spacing: 12) {
+                        Button("重新加载") {
+                            self.errorMessage = nil
+                            self.bypassProxyForCurrentItem = true
+                            self.overrideResumeSeconds = controller.currentTime
+                            Task { await startPlayback(for: currentItem) }
+                        }
                         .buttonStyle(.borderedProminent)
+                        Button("关闭播放器") { closePlayer() }
+                            .buttonStyle(.bordered)
+                    }
                 }
                 .padding(24)
                 .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
@@ -1448,7 +1460,8 @@ public struct PlayerScreenView: View {
 
             let playURL: URL
             let modeLabel: String
-            if appState.preferLocalCacheProxy,
+            let shouldUseProxy = appState.preferLocalCacheProxy && !bypassProxyForCurrentItem
+            if shouldUseProxy,
                let proxyURL = await appState.streamProxy.registerStream(
                     upstreamURL: upstreamURL,
                     serverBaseURL: server.activeBaseURL,
@@ -1479,6 +1492,17 @@ public struct PlayerScreenView: View {
                     stateRef?.showToast("本片已播放完毕")
                 }
             }
+            controller.onLoadFailed = { reason in
+                if !bypassProxyForCurrentItem && !hasAutoRetriedDirect && appState.preferLocalCacheProxy {
+                    hasAutoRetriedDirect = true
+                    bypassProxyForCurrentItem = true
+                    overrideResumeSeconds = controller.currentTime
+                    showTransientHint("代理通道受阻，已自动切换直连")
+                    Task { await startPlayback(for: currentItem) }
+                } else {
+                    errorMessage = reason
+                }
+            }
 
             let resumeStart = overrideResumeSeconds ?? item.userData?.resumeSeconds ?? 0
             overrideResumeSeconds = nil
@@ -1497,6 +1521,7 @@ public struct PlayerScreenView: View {
                 externalSubtitleURL: externalSubURL,
                 fallbackDuration: item.runtimeSeconds
             )
+            startStartupWatchdog(initialPos: resumeStart, usedProxy: shouldUseProxy)
 
             updateNowPlayingInfo()
 
@@ -1511,8 +1536,14 @@ public struct PlayerScreenView: View {
             startBackgroundLoops()
             scheduleAutoHideControls()
             await loadDanmakuIfConfigured(for: item)
+        } catch is CancellationError {
+            return
+        } catch let urlErr as URLError where urlErr.code == .cancelled {
+            return
         } catch {
-            errorMessage = error.localizedDescription
+            if !Task.isCancelled {
+                errorMessage = error.localizedDescription
+            }
         }
     }
 
@@ -1962,7 +1993,10 @@ public struct PlayerScreenView: View {
         }
         appState.recordWatchHistory(item: currentItem, positionSeconds: prevPos, durationSeconds: controller.duration)
         cancelNextEpisodeCountdown(markDismissed: false)
+        startupWatchdogTask?.cancel()
         dismissedNextCountdown = false
+        bypassProxyForCurrentItem = false
+        hasAutoRetriedDirect = false
         overrideMediaSourceId = nil
         overrideResumeSeconds = nil
         danmakuComments = []
@@ -2105,6 +2139,23 @@ public struct PlayerScreenView: View {
         dismiss()
     }
 
+    private func startStartupWatchdog(initialPos: Double, usedProxy: Bool) {
+        startupWatchdogTask?.cancel()
+        guard usedProxy, !hasAutoRetriedDirect else { return }
+        startupWatchdogTask = Task {
+            try? await Task.sleep(nanoseconds: 12_000_000_000)
+            guard !Task.isCancelled else { return }
+            let stillStuck = controller.isBuffering && abs(controller.currentTime - initialPos) < 0.5 && errorMessage == nil
+            if stillStuck {
+                hasAutoRetriedDirect = true
+                bypassProxyForCurrentItem = true
+                overrideResumeSeconds = initialPos
+                showTransientHint("起播较慢，已自动切换直连通道")
+                await startPlayback(for: currentItem)
+            }
+        }
+    }
+
     private func cleanupPlayback() {
         UIApplication.shared.isIdleTimerDisabled = false
         if didAutoRotateLandscape && UIDevice.current.userInterfaceIdiom == .phone {
@@ -2112,6 +2163,7 @@ public struct PlayerScreenView: View {
             requestPhoneOrientation(.portrait)
         }
         cancelNextEpisodeCountdown(markDismissed: false)
+        startupWatchdogTask?.cancel()
         tearDownRemoteCommandCenter()
         if let obs = interruptionObserver {
             NotificationCenter.default.removeObserver(obs)

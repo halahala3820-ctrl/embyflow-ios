@@ -48,8 +48,10 @@ public struct ItemDetailView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.top, 120)
             } else if let errorText {
-                EmbyEmptyStateView("加载失败", systemImage: "exclamationmark.triangle", description: errorText)
-                    .padding(.top, 80)
+                EmbyEmptyStateView("加载失败", systemImage: "exclamationmark.triangle", description: errorText, actionTitle: "重新加载") {
+                    Task { await loadDetail() }
+                }
+                .padding(.top, 80)
             }
         }
         .navigationBarTitleDisplayMode(.inline)
@@ -661,8 +663,13 @@ public struct ItemDetailView: View {
             isLoading = false
             return
         }
-        guard let server = appState.activeServer, let token = appState.activeToken else { return }
-        isLoading = true
+        guard let server = appState.activeServer, let token = appState.activeToken else {
+            isLoading = false
+            return
+        }
+        if item == nil {
+            isLoading = true
+        }
         errorText = nil
         defer { isLoading = false }
 
@@ -684,10 +691,16 @@ public struct ItemDetailView: View {
                 }
             }
             similarItems = (try? await appState.client.fetchSimilar(profile: server, token: token, itemId: detail.id)) ?? []
+        } catch is CancellationError {
+            return
+        } catch let urlErr as URLError where urlErr.code == .cancelled {
+            return
         } catch EmbyError.unauthorized {
             appState.handleUnauthorized()
         } catch {
-            errorText = error.localizedDescription
+            if !Task.isCancelled {
+                errorText = error.localizedDescription
+            }
         }
     }
 
