@@ -86,6 +86,13 @@ jobs:
           zip -qry EmbyFlow-unsigned.ipa Payload
           ls -lh EmbyFlow-unsigned.ipa
 
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: EmbyFlow-unsigned-ipa
+          path: ${{ steps.root.outputs.dir }}/build/EmbyFlow-unsigned.ipa
+          retention-days: 30
+
       - name: Capture iPhone 14, iPhone 16 Pro & iPad Pro Simulator Screenshots
         if: ${{ github.event.inputs.capture_screenshots != 'false' }}
         working-directory: ${{ steps.root.outputs.dir }}
@@ -132,13 +139,6 @@ jobs:
           run_device_suite "iPadPro" "$IPAD_ID"
 
           find build/screenshots/png -type f -ls
-
-      - name: Upload unsigned IPA artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: EmbyFlow-unsigned-ipa
-          path: ${{ steps.root.outputs.dir }}/build/EmbyFlow-unsigned.ipa
-          retention-days: 14
 
       - name: Upload Exported iPhone & iPad PNG Screenshots
         if: ${{ github.event.inputs.capture_screenshots != 'false' }}

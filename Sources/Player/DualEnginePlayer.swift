@@ -75,8 +75,9 @@ public final class DualEngineController: ObservableObject {
         #endif
     }
 
-    /// Default to `.mpvKit` when available so `MPVMetalViewController` mounts on frame 0 with zero view-swap race!
-    @Published public private(set) var activeEngine: ActivePlaybackEngine = DualEngineController.isMPVAvailable ? .mpvKit : .avPlayer
+    /// Starts idle on `.avPlayer` (so offline Demo/Simulator tests never spin up MoltenVK unnecessarily)
+    /// and switches cleanly to `.mpvKit` the instant `load(..., engine: .mpvKit)` is invoked.
+    @Published public private(set) var activeEngine: ActivePlaybackEngine = .avPlayer
     @Published public private(set) var isPlaying: Bool = false
     @Published public private(set) var isBuffering: Bool = false
     @Published public private(set) var currentTime: Double = 0
@@ -86,6 +87,7 @@ public final class DualEngineController: ObservableObject {
     @Published public private(set) var playbackRate: Float = 1.0
     @Published public private(set) var aspectMode: VideoAspectMode = .fit
     @Published public private(set) var decodedVideoSummary: String?
+    @Published public private(set) var isHardwareDecodeEnabled: Bool = true
 
     public var allowBackgroundAudio: Bool = false {
         didSet {
@@ -263,6 +265,11 @@ public final class DualEngineController: ObservableObject {
 
     public func setSubtitleAppearance(scale: Double, delay: Double, bottomPos: Int) {
         mpvHost?.setSubtitleAppearance(scale: scale, delay: delay, bottomPos: bottomPos)
+    }
+
+    public func toggleHardwareDecoding() {
+        isHardwareDecodeEnabled.toggle()
+        mpvHost?.setHardwareDecode(enabled: isHardwareDecodeEnabled)
     }
 
     public func startPiPIfAvailable() {
@@ -700,6 +707,16 @@ fileprivate final class MPVEngineHost: NSObject, @unchecked Sendable {
             self.currentSubPos = min(100, max(70, bottomPos))
             guard let handle = self.mpv else { return }
             self.applySubtitleAppearanceLocked(handle: handle)
+        }
+        #endif
+    }
+
+    func setHardwareDecode(enabled: Bool) {
+        #if canImport(Libmpv)
+        queue.async { [weak self] in
+            guard let self, let handle = self.mpv else { return }
+            mpv_set_property_string(handle, "hwdec", enabled ? "videotoolbox" : "no")
+            self.emitCurrentVideoStats(handle: handle)
         }
         #endif
     }

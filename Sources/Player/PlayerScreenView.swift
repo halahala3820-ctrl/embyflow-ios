@@ -1209,12 +1209,26 @@ public struct PlayerScreenView: View {
                             .padding(12)
                             .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
 
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text("当前解码信息").font(.caption).foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    Text("当前解码信息").font(.caption).foregroundStyle(.secondary)
+                                    Spacer()
+                                    if controller.activeEngine == .mpvKit {
+                                        Button(controller.isHardwareDecodeEnabled ? "切软解" : "切硬解") {
+                                            controller.toggleHardwareDecoding()
+                                            showTransientHint(controller.isHardwareDecodeEnabled ? "已切回 VideoToolbox 硬解" : "已切换为 FFmpeg 软解")
+                                        }
+                                        .font(.caption2.weight(.semibold))
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 4)
+                                        .background(Color.white.opacity(0.14), in: Capsule())
+                                        .buttonStyle(.plain)
+                                    }
+                                }
                                 Text(controller.decodedVideoSummary ?? (statusBanner ?? "等待起播"))
                                     .font(.caption.monospacedDigit())
                                     .foregroundStyle(.white.opacity(0.9))
-                                Text("手势提示：左半屏上下滑调亮度 · 右半屏上下滑调音量 · 长按 0.5 秒 2 倍速")
+                                Text("手势提示：左半屏上下滑调亮度 · 右半屏上下滑调音量 · 长按 0.5 秒倍速")
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                             }
