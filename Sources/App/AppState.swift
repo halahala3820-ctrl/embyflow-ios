@@ -41,11 +41,14 @@ public final class AppState: ObservableObject {
     @Published public var activeServerId: UUID?
     @Published public var views: [MediaItem] = []
 
-    @Published public var appearanceMode: AppAppearanceMode = .system
+    @Published public var appearanceMode: AppAppearanceMode = .dark
     @Published public var preferredEngine: PlaybackEnginePreference = .auto
     @Published public var videoCacheLimitGB: Double = 2.0
     @Published public var preferLocalCacheProxy: Bool = true
     @Published public var autoSkipIntro: Bool = false
+    @Published public var autoLandscapeOnPlay: Bool = true
+    @Published public var longPressSpeed: Float = 2.0
+    @Published public var allowBackgroundAudio: Bool = false
 
     /// Resolves the build-time secret-injected danmaku API URL from `Info.plist`,
     /// falling back cleanly to the built-in zero-config source when none is injected.
@@ -76,6 +79,8 @@ public final class AppState: ObservableObject {
     @Published public var preferredSubtitleLanguage: String?
     @Published public var subtitlesDisabled: Bool = false
     @Published public var searchHistory: [String] = []
+    @Published public var watchHistory: [WatchHistoryEntry] = []
+    @Published public var playbackRefreshNonce: Int = 0
 
     @Published public var activePlayback: PlaybackRequest?
     @Published public var showLoginSheet: Bool = false
@@ -121,6 +126,28 @@ public final class AppState: ObservableObject {
             self.activeServerId = DemoFixtures.server.id
             self.views = DemoFixtures.views
             self.danmakuAPIURL = "https://danmu.example/api/v2"
+            self.watchHistory = [
+                WatchHistoryEntry(
+                    itemId: "demo-movie-1",
+                    seriesId: nil,
+                    title: "星际穿越",
+                    subtitle: "4K 杜比视界",
+                    imageItemId: "demo-movie-1",
+                    imageTag: nil,
+                    positionSeconds: 3120,
+                    durationSeconds: 10140
+                ),
+                WatchHistoryEntry(
+                    itemId: "demo-ep-3",
+                    seriesId: "demo-series-1",
+                    title: "三体",
+                    subtitle: "S01E03 · 红岸基地",
+                    imageItemId: "demo-series-1",
+                    imageTag: nil,
+                    positionSeconds: 1240,
+                    durationSeconds: 2700
+                )
+            ]
             if args.contains("--ui-testing-open-player"), let first = DemoFixtures.heroItems.first {
                 self.activePlayback = PlaybackRequest(item: first)
             }
@@ -257,6 +284,36 @@ public final class AppState: ObservableObject {
         persistState()
     }
 
+    public func recordWatchHistory(item: MediaItem, positionSeconds: Double, durationSeconds: Double) {
+        let entry = WatchHistoryEntry(
+            itemId: item.id,
+            seriesId: item.seriesId,
+            title: item.displayTitle,
+            subtitle: item.episodeSubtitle,
+            imageItemId: item.seriesId ?? item.id,
+            imageTag: item.seriesPrimaryImageTag ?? item.imageTags?["Primary"],
+            positionSeconds: positionSeconds,
+            durationSeconds: max(durationSeconds, item.runtimeSeconds),
+            watchedAt: Date()
+        )
+        watchHistory = WatchHistoryManager.record(entry, into: watchHistory)
+        persistState()
+    }
+
+    public func removeWatchHistory(id: String) {
+        watchHistory = WatchHistoryManager.remove(id: id, from: watchHistory)
+        persistState()
+    }
+
+    public func clearWatchHistory() {
+        watchHistory = []
+        persistState()
+    }
+
+    public func notifyPlaybackFinished() {
+        playbackRefreshNonce += 1
+    }
+
     public func saveDanmakuPick(_ pick: DanmakuSeasonPick, forSeasonKey key: String) {
         danmakuSeasonPicks[key] = pick
         persistState()
@@ -291,6 +348,10 @@ public final class AppState: ObservableObject {
             let subtitleScale: Double?
             let subtitleBottomPos: Int?
             let seriesSkipConfigs: [String: SeriesSkipConfig]?
+            let autoLandscapeOnPlay: Bool?
+            let longPressSpeed: Float?
+            let allowBackgroundAudio: Bool?
+            let watchHistory: [WatchHistoryEntry]?
         }
 
         let model = Persisted(
@@ -311,7 +372,11 @@ public final class AppState: ObservableObject {
             danmakuMigrationVersion: 3,
             subtitleScale: subtitleScale,
             subtitleBottomPos: subtitleBottomPos,
-            seriesSkipConfigs: seriesSkipConfigs
+            seriesSkipConfigs: seriesSkipConfigs,
+            autoLandscapeOnPlay: autoLandscapeOnPlay,
+            longPressSpeed: longPressSpeed,
+            allowBackgroundAudio: allowBackgroundAudio,
+            watchHistory: watchHistory
         )
         if let data = try? JSONEncoder().encode(model) {
             UserDefaults.standard.set(data, forKey: defaultsKey)
@@ -341,6 +406,10 @@ public final class AppState: ObservableObject {
             let subtitleScale: Double?
             let subtitleBottomPos: Int?
             let seriesSkipConfigs: [String: SeriesSkipConfig]?
+            let autoLandscapeOnPlay: Bool?
+            let longPressSpeed: Float?
+            let allowBackgroundAudio: Bool?
+            let watchHistory: [WatchHistoryEntry]?
         }
 
         guard let data = UserDefaults.standard.data(forKey: defaultsKey),
@@ -367,9 +436,13 @@ public final class AppState: ObservableObject {
         self.preferredSubtitleLanguage = model.preferredSubtitleLanguage
         self.subtitlesDisabled = model.subtitlesDisabled ?? false
         self.searchHistory = model.searchHistory ?? []
-        self.appearanceMode = model.appearanceMode ?? .system
+        self.appearanceMode = model.appearanceMode ?? .dark
         self.subtitleScale = model.subtitleScale ?? 1.0
         self.subtitleBottomPos = model.subtitleBottomPos ?? 96
         self.seriesSkipConfigs = model.seriesSkipConfigs ?? [:]
+        self.autoLandscapeOnPlay = model.autoLandscapeOnPlay ?? true
+        self.longPressSpeed = model.longPressSpeed ?? 2.0
+        self.allowBackgroundAudio = model.allowBackgroundAudio ?? false
+        self.watchHistory = model.watchHistory ?? []
     }
 }

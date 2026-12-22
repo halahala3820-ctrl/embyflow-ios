@@ -11,6 +11,7 @@ public actor LocalStreamProxy {
 
     private var listener: NWListener?
     private var listeningPort: UInt16 = 0
+    private var recentByteSamples: [(time: Date, bytes: Int)] = []
 
     public init(cacheDirectory: URL, diagnostics: DiagnosticHub = .shared) {
         self.cacheDirectory = cacheDirectory
@@ -87,6 +88,26 @@ public actor LocalStreamProxy {
 
     public func clearCache() async {
         await engine.clearCache()
+    }
+
+    /// Sliding 3-second real-time proxy throughput in bytes/sec for player buffering HUD.
+    public func currentBytesPerSecond() -> Double {
+        let now = Date()
+        let cutoff = now.addingTimeInterval(-3.0)
+        recentByteSamples.removeAll { $0.time < cutoff }
+        guard let oldest = recentByteSamples.first?.time else { return 0 }
+        let total = recentByteSamples.reduce(0) { $0 + $1.bytes }
+        let span = max(0.5, now.timeIntervalSince(oldest))
+        return Double(total) / span
+    }
+
+    private func recordDeliveredBytes(_ count: Int) {
+        let now = Date()
+        recentByteSamples.append((now, count))
+        if recentByteSamples.count > 120 {
+            let cutoff = now.addingTimeInterval(-3.0)
+            recentByteSamples.removeAll { $0.time < cutoff }
+        }
     }
 
     // MARK: - Loopback HTTP/1.1 Serving
@@ -198,6 +219,7 @@ public actor LocalStreamProxy {
                 if available <= 0 { break }
                 let needed = Int(min(Int64(available), range.end - cursor + 1))
                 try await sendData(blockData.subdata(in: offset..<(offset + needed)), on: connection)
+                recordDeliveredBytes(needed)
                 cursor += Int64(needed)
             }
             connection.cancel()

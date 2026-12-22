@@ -97,19 +97,22 @@ public struct LibraryFilterCriteria: Equatable, Hashable, Sendable {
     public var rating: RatingFilterPreset
     public var sort: LibrarySortOption
     public var onlyUnplayed: Bool
+    public var only4K: Bool
 
     public init(
         genre: String? = nil,
         year: YearFilterPreset = .all,
         rating: RatingFilterPreset = .all,
         sort: LibrarySortOption = .dateCreated,
-        onlyUnplayed: Bool = false
+        onlyUnplayed: Bool = false,
+        only4K: Bool = false
     ) {
         self.genre = genre
         self.year = year
         self.rating = rating
         self.sort = sort
         self.onlyUnplayed = onlyUnplayed
+        self.only4K = only4K
     }
 
     public var activeCount: Int {
@@ -118,6 +121,7 @@ public struct LibraryFilterCriteria: Equatable, Hashable, Sendable {
         if year != .all { c += 1 }
         if rating != .all { c += 1 }
         if onlyUnplayed { c += 1 }
+        if only4K { c += 1 }
         return c
     }
 
@@ -135,12 +139,16 @@ public struct LibraryFilterCriteria: Equatable, Hashable, Sendable {
         rating = .all
         sort = .dateCreated
         onlyUnplayed = false
+        only4K = false
     }
 
     /// Strict client-side filter matcher. Guarantees accurate results even on Emby servers
     /// (such as custom reverse-proxied servers) that ignore `Genres`, `Years`, or `MinCommunityRating`.
     public func matches(_ item: MediaItem) -> Bool {
         if onlyUnplayed && item.userData?.played == true {
+            return false
+        }
+        if only4K && !item.isLikely4K {
             return false
         }
         if !year.matches(year: item.productionYear) {

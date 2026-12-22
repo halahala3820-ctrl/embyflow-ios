@@ -248,6 +248,9 @@ public struct LibraryGridView: View {
                         criteria.rating = (criteria.rating == rating) ? .all : rating
                     }
                 }
+                filterPill("仅看 4K", selected: criteria.only4K) {
+                    criteria.only4K.toggle()
+                }
                 filterPill("仅看未看", selected: criteria.onlyUnplayed) {
                     criteria.onlyUnplayed.toggle()
                 }
@@ -286,6 +289,7 @@ public struct LibraryGridView: View {
         if let g = criteria.genre { parts.append(g) }
         if criteria.year != .all { parts.append(criteria.year.rawValue) }
         if criteria.rating != .all { parts.append(criteria.rating.rawValue) }
+        if criteria.only4K { parts.append("4K") }
         if criteria.onlyUnplayed { parts.append("未看") }
         parts.append(criteria.sort.displayTitle)
         return parts.joined(separator: " · ")
@@ -409,7 +413,9 @@ public struct SearchView: View {
         }
     }
 
-    public init() {}
+    public init(initialQuery: String = "") {
+        _query = State(initialValue: initialQuery)
+    }
 
     private var baseURL: String { appState.activeServer?.activeBaseURL ?? "" }
     private var columns: [GridItem] {

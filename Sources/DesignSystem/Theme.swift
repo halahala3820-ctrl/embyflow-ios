@@ -91,9 +91,23 @@ public struct PosterCard: View {
                     endPoint: .bottom
                 )
 
-                // Top-right watched / unplayed indicator
+                // Top-left 4K/DV quality badge + top-right watched/unplayed indicator
                 VStack {
                     HStack {
+                        if let quality = item.posterQualityBadge {
+                            Text(quality)
+                                .font(.system(size: 9.5, weight: .heavy))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2.5)
+                                .background(
+                                    quality == "杜比"
+                                        ? LinearGradient(colors: [Color(red: 0.92, green: 0.62, blue: 0.12), Color(red: 0.80, green: 0.44, blue: 0.08)], startPoint: .leading, endPoint: .trailing)
+                                        : LinearGradient(colors: [AppTheme.accent, AppTheme.accent.opacity(0.8)], startPoint: .leading, endPoint: .trailing),
+                                    in: Capsule()
+                                )
+                                .padding(7)
+                        }
                         Spacer()
                         if let unplayed = item.userData?.unplayedItemCount, unplayed > 0 {
                             Text("余\(unplayed)集")
@@ -299,5 +313,36 @@ public struct EmbyEmptyStateView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 32)
+    }
+}
+
+/// Smooth animated shimmer skeleton placeholder matching modern Chinese cinema apps.
+public struct ShimmerPlaceholder: View {
+    var cornerRadius: CGFloat = AppTheme.cardRadius
+    @State private var phase: CGFloat = -1.0
+
+    public init(cornerRadius: CGFloat = AppTheme.cardRadius) {
+        self.cornerRadius = cornerRadius
+    }
+
+    public var body: some View {
+        GeometryReader { geo in
+            ZStack {
+                Color.secondary.opacity(0.14)
+                LinearGradient(
+                    colors: [.clear, Color.white.opacity(0.14), .clear],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+                .frame(width: max(60, geo.size.width * 0.55))
+                .offset(x: phase * max(120, geo.size.width))
+            }
+            .onAppear {
+                withAnimation(.linear(duration: 1.35).repeatForever(autoreverses: false)) {
+                    phase = 1.2
+                }
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
     }
 }

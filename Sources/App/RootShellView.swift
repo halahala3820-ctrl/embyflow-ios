@@ -5,6 +5,7 @@ public enum AppRoute: Hashable {
     case item(String)
     case library(MediaItem)
     case person(PersonRef)
+    case genre(String)
 }
 
 public enum SidebarDestination: Hashable {
@@ -190,6 +191,8 @@ private extension View {
                 LibraryGridView(library: lib)
             case .person(let person):
                 PersonWorksView(person: person)
+            case .genre(let genre):
+                SearchView(initialQuery: genre)
             }
         }
     }

@@ -389,6 +389,36 @@ public struct MediaItem: Codable, Identifiable, Hashable, Sendable {
         type == "Movie" || type == "Episode" || type == "Video"
     }
 
+    /// Returns true if the item has a 4K / 2160p media source or explicit 4K / UHD metadata.
+    public var isLikely4K: Bool {
+        if let sources = mediaSources, !sources.isEmpty {
+            if sources.contains(where: { src in
+                (src.videoStreams.first?.width ?? 0) >= 3000 || src.specBadges.contains("4K")
+            }) {
+                return true
+            }
+        }
+        let haystack = "\(name) \(originalTitle ?? "") \((tags ?? []).joined(separator: " "))".lowercased()
+        return haystack.contains("4k") || haystack.contains("2160p") || haystack.contains("uhd")
+    }
+
+    /// Crisp top-left poster badge ("杜比" / "4K") when media specs are available.
+    public var posterQualityBadge: String? {
+        if let sources = mediaSources, !sources.isEmpty {
+            let allBadges = sources.flatMap(\.specBadges)
+            if allBadges.contains("杜比视界") || allBadges.contains("Dolby Vision") {
+                return "杜比"
+            }
+            if allBadges.contains("4K") {
+                return "4K"
+            }
+        }
+        if isLikely4K {
+            return "4K"
+        }
+        return nil
+    }
+
     public var isBrowsableLibrary: Bool {
         let excluded: Set<String> = ["livetv", "music", "audiobooks", "books", "playlists", "folders"]
         return !excluded.contains((collectionType ?? "").lowercased())
@@ -463,5 +493,14 @@ public enum EmbyFormatter {
         let kb = Double(count) / 1024.0
         if kb >= 1.0 { return String(format: "%.0f KB", kb) }
         return "\(count) B"
+    }
+
+    public static func speed(bytesPerSecond: Double) -> String {
+        guard bytesPerSecond.isFinite && bytesPerSecond > 0 else { return "0 KB/s" }
+        let mb = bytesPerSecond / 1_048_576.0
+        if mb >= 1.0 { return String(format: "%.1f MB/s", mb) }
+        let kb = bytesPerSecond / 1024.0
+        if kb >= 1.0 { return String(format: "%.0f KB/s", kb) }
+        return "\(Int(bytesPerSecond)) B/s"
     }
 }

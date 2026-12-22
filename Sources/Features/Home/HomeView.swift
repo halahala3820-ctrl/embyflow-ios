@@ -37,10 +37,9 @@ public struct HomeView: View {
                 if !heroItems.isEmpty {
                     heroCarousel
                 } else if isLoading {
-                    RoundedRectangle(cornerRadius: sizeClass == .regular ? AppTheme.heroRadius : 0, style: .continuous)
-                        .fill(Color.secondary.opacity(0.14))
+                    ShimmerPlaceholder(cornerRadius: sizeClass == .regular ? AppTheme.heroRadius : 16)
                         .frame(height: heroHeight)
-                        .padding(.horizontal, sizeClass == .regular ? horizontalPadding : 0)
+                        .padding(.horizontal, horizontalPadding)
                 }
 
                 if let errorText, heroItems.isEmpty && appState.views.isEmpty {
@@ -124,6 +123,9 @@ public struct HomeView: View {
         }
         .task(id: "\(appState.activeServer?.id.uuidString ?? "")-\(appState.activeServer?.activeRouteIndex ?? 0)") {
             await loadWithSWR()
+        }
+        .onChange(of: appState.playbackRefreshNonce) { _ in
+            Task { await refreshHome(forceHero: false) }
         }
         .task(id: heroItems.count) {
             guard heroItems.count > 1 else { return }

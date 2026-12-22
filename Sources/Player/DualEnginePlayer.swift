@@ -83,6 +83,11 @@ public final class DualEngineController: ObservableObject {
     @Published public private(set) var playbackRate: Float = 1.0
     @Published public private(set) var aspectMode: VideoAspectMode = .fit
     @Published public private(set) var decodedVideoSummary: String?
+    public var allowBackgroundAudio: Bool = false {
+        didSet {
+            mpvHost?.setAllowBackgroundAudio(allowBackgroundAudio)
+        }
+    }
 
     public var isAspectFill: Bool {
         aspectMode == .fill || aspectMode == .stretch
@@ -105,6 +110,7 @@ public final class DualEngineController: ObservableObject {
     public func setDemoPreviewState(currentTime: Double, duration: Double) {
         self.duration = max(1, duration)
         self.currentTime = max(0, min(self.duration, currentTime))
+        self.bufferedSeconds = min(max(0, self.duration - self.currentTime), 1650)
         self.isPlaying = false
         self.isBuffering = false
         self.decodedVideoSummary = "3840×2160 · 硬解"
@@ -352,6 +358,7 @@ public final class DualEngineController: ObservableObject {
             }
         }
         mpvHost = host
+        host.setAllowBackgroundAudio(allowBackgroundAudio)
         return host
     }
 }
@@ -372,6 +379,13 @@ fileprivate final class MPVEngineHost: NSObject, @unchecked Sendable {
     let metalLayer = MPVMetalLayer()
     private let queue = DispatchQueue(label: "com.embyflow.mpv", qos: .userInitiated)
     private let onUpdate: @Sendable (MPVEventUpdate) -> Void
+    private var allowBackgroundAudio: Bool = false
+
+    func setAllowBackgroundAudio(_ allow: Bool) {
+        queue.async { [weak self] in
+            self?.allowBackgroundAudio = allow
+        }
+    }
 
     #if canImport(Libmpv)
     private var mpv: OpaquePointer?
@@ -654,9 +668,12 @@ fileprivate final class MPVEngineHost: NSObject, @unchecked Sendable {
     @objc private func handleBackground() {
         #if canImport(Libmpv)
         queue.async { [weak self] in
-            guard let handle = self?.mpv else { return }
-            var flag: Int32 = 1
-            mpv_set_property(handle, "pause", MPV_FORMAT_FLAG, &flag)
+            guard let self, let handle = self.mpv else { return }
+            if !self.allowBackgroundAudio {
+                var flag: Int32 = 1
+                mpv_set_property(handle, "pause", MPV_FORMAT_FLAG, &flag)
+            }
+            // Always disable GPU video rendering in background so iOS never terminates Metal
             mpv_set_property_string(handle, "vid", "no")
         }
         #endif

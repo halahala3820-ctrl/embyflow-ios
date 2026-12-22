@@ -18,6 +18,9 @@ public struct ItemDetailView: View {
     @State private var isPlayed: Bool = false
     @State private var expandOverview: Bool = false
     @State private var episodeGridMode: Bool = true
+    @State private var episodeDescending: Bool = false
+    @State private var selectedEpisodeSegment: Int = 0
+    @State private var showBatchDownloadSheet: Bool = false
     @State private var isLoading: Bool = true
     @State private var errorText: String?
 
@@ -52,6 +55,18 @@ public struct ItemDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task(id: itemId) {
             await loadDetail()
+        }
+        .onChange(of: appState.playbackRefreshNonce) { _ in
+            Task { await loadDetail() }
+        }
+        .sheet(isPresented: $showBatchDownloadSheet) {
+            BatchEpisodeDownloadSheet(
+                seriesTitle: item?.name ?? "剧集",
+                episodes: episodes
+            ) { chosenEpisodes in
+                Task { await enqueueBatchDownloads(chosenEpisodes) }
+            }
+            .environmentObject(appState)
         }
     }
 
@@ -279,17 +294,25 @@ public struct ItemDetailView: View {
                 }
             }
 
-            // Genres chips
+            // Clickable Genre chips -> jump directly to matching titles across server!
             if let genres = item.genres, !genres.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(genres, id: \.self) { genre in
-                            Text(genre)
-                                .font(.caption)
+                            NavigationLink(value: AppRoute.genre(genre)) {
+                                HStack(spacing: 3) {
+                                    Text(genre)
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 9, weight: .semibold))
+                                        .opacity(0.6)
+                                }
+                                .font(.caption.weight(.medium))
                                 .foregroundStyle(.secondary)
                                 .padding(.horizontal, 10)
-                                .padding(.vertical, 4)
-                                .background(Color.secondary.opacity(0.10), in: Capsule())
+                                .padding(.vertical, 5)
+                                .background(Color.secondary.opacity(0.11), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
                 }
@@ -313,19 +336,52 @@ public struct ItemDetailView: View {
                 }
             }
 
-            // Seasons & Episodes (for Series: Chinese-friendly Number Grid + Detailed Card Switcher)
+            // Seasons & Episodes (Chinese-friendly: Range Tabs + Sort Order + Batch Offline Cache + Grid/List Switcher)
             if !seasons.isEmpty {
+                let epSegments = EpisodeListOrganizer.segments(totalCount: episodes.count)
+                let visibleEpisodes = EpisodeListOrganizer.visibleEpisodes(
+                    from: episodes,
+                    segmentIndex: selectedEpisodeSegment,
+                    descending: episodeDescending
+                )
+
                 VStack(alignment: .leading, spacing: 14) {
-                    HStack {
+                    HStack(spacing: 8) {
                         Text(episodes.isEmpty ? "选集" : "选集（共 \(episodes.count) 集）")
                             .font(.title3.bold())
                         Spacer()
+                        if !episodes.isEmpty {
+                            Button {
+                                showBatchDownloadSheet = true
+                            } label: {
+                                Label("缓存", systemImage: "arrow.down.circle")
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 5)
+                                    .background(Color.secondary.opacity(0.12), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.18)) {
+                                    episodeDescending.toggle()
+                                    selectedEpisodeSegment = 0
+                                }
+                            } label: {
+                                Label(episodeDescending ? "倒序" : "正序", systemImage: "arrow.up.arrow.down")
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 5)
+                                    .background(Color.secondary.opacity(0.12), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
                         Picker("展示方式", selection: $episodeGridMode) {
                             Image(systemName: "square.grid.3x3").tag(true)
                             Image(systemName: "list.bullet.rectangle").tag(false)
                         }
                         .pickerStyle(.segmented)
-                        .frame(width: 96)
+                        .frame(width: 84)
                     }
 
                     if seasons.count > 1 {
@@ -335,6 +391,7 @@ public struct ItemDetailView: View {
                                     let isSelected = (selectedSeasonId ?? seasons.first?.id) == season.id
                                     Button {
                                         selectedSeasonId = season.id
+                                        selectedEpisodeSegment = 0
                                         Task { await loadEpisodes(seriesId: item.id, seasonId: season.id) }
                                     } label: {
                                         Text(season.name)
@@ -350,10 +407,33 @@ public struct ItemDetailView: View {
                         }
                     }
 
+                    if !epSegments.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(epSegments) { seg in
+                                    let active = selectedEpisodeSegment == seg.id
+                                    Button(seg.title) {
+                                        withAnimation(.easeInOut(duration: 0.16)) {
+                                            selectedEpisodeSegment = seg.id
+                                        }
+                                    }
+                                    .font(.caption.weight(active ? .semibold : .regular))
+                                    .foregroundStyle(active ? .white : .secondary)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 5)
+                                    .background(active ? AppTheme.accent : Color.secondary.opacity(0.10), in: Capsule())
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+
                     if episodeGridMode {
                         let numCols = [GridItem(.adaptive(minimum: sizeClass == .regular ? 72 : 58), spacing: 10)]
                         LazyVGrid(columns: numCols, spacing: 10) {
-                            ForEach(Array(episodes.enumerated()), id: \.element.id) { idx, ep in
+                            ForEach(visibleEpisodes, id: \.item.id) { entry in
+                                let idx = entry.index
+                                let ep = entry.item
                                 let isWatched = ep.userData?.played == true
                                 let pct = ep.userData?.playedPercentage ?? 0
                                 Button {
@@ -402,7 +482,9 @@ public struct ItemDetailView: View {
                     } else {
                         let gridCols = [GridItem(.adaptive(minimum: sizeClass == .regular ? 320 : 280), spacing: 14)]
                         LazyVGrid(columns: gridCols, spacing: 12) {
-                            ForEach(Array(episodes.enumerated()), id: \.element.id) { idx, ep in
+                            ForEach(visibleEpisodes, id: \.item.id) { entry in
+                                let idx = entry.index
+                                let ep = entry.item
                                 Button {
                                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                     appState.activePlayback = PlaybackRequest(
@@ -656,9 +738,114 @@ public struct ItemDetailView: View {
                 serverBaseURL: server.activeBaseURL,
                 token: token
             )
-            appState.showToast("已开始离线缓存（可在「离线缓存」管理）")
+            appState.showToast("已开始离线缓存（可在「离线下载」管理）")
         } catch {
             appState.showToast("获取下载链接失败：\(error.localizedDescription)")
+        }
+    }
+
+    private func enqueueBatchDownloads(_ selected: [MediaItem]) async {
+        guard !selected.isEmpty else { return }
+        var started = 0
+        for ep in selected {
+            if appState.downloads.record(for: ep.id) != nil { continue }
+            guard let server = appState.activeServer, let token = appState.activeToken else { break }
+            if let info = try? await appState.client.fetchPlaybackInfo(profile: server, token: token, itemId: ep.id),
+               let source = MediaSource.bestQuality(in: info.mediaSources) ?? info.mediaSources.first,
+               let url = EmbyClient.directStreamURL(baseURL: server.activeBaseURL, itemId: ep.id, mediaSource: source) {
+                appState.downloads.startDownload(
+                    item: ep,
+                    source: source,
+                    streamURL: url,
+                    serverBaseURL: server.activeBaseURL,
+                    token: token
+                )
+                started += 1
+            }
+        }
+        if started > 0 {
+            appState.showToast("已批量加入 \(started) 集到离线下载")
+        }
+    }
+}
+
+private struct BatchEpisodeDownloadSheet: View {
+    @EnvironmentObject private var appState: AppState
+    @Environment(\.dismiss) private var dismiss
+
+    let seriesTitle: String
+    let episodes: [MediaItem]
+    let onConfirm: ([MediaItem]) -> Void
+
+    @State private var selectedIds: Set<String> = []
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    HStack(spacing: 10) {
+                        Button("选未看前 5 集") {
+                            let unplayed = episodes.filter { $0.userData?.played != true && appState.downloads.record(for: $0.id) == nil }
+                            selectedIds = Set(unplayed.prefix(5).map(\.id))
+                        }
+                        .buttonStyle(.bordered)
+                        .font(.caption.weight(.semibold))
+
+                        Button("全选本季") {
+                            selectedIds = Set(episodes.filter { appState.downloads.record(for: $0.id) == nil }.map(\.id))
+                        }
+                        .buttonStyle(.bordered)
+                        .font(.caption.weight(.semibold))
+
+                        Spacer()
+                        if !selectedIds.isEmpty {
+                            Button("清空") { selectedIds.removeAll() }
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
+                Section("选择要缓存的剧集（已选 \(selectedIds.count) 集）") {
+                    ForEach(Array(episodes.enumerated()), id: \.element.id) { idx, ep in
+                        let existing = appState.downloads.record(for: ep.id)
+                        let isSelected = selectedIds.contains(ep.id)
+                        Button {
+                            guard existing == nil else { return }
+                            if isSelected { selectedIds.remove(ep.id) }
+                            else { selectedIds.insert(ep.id) }
+                        } label: {
+                            HStack {
+                                Image(systemName: existing != nil ? "checkmark.circle.fill" : (isSelected ? "checkmark.circle.fill" : "circle"))
+                                    .foregroundStyle(existing != nil ? .green : (isSelected ? AppTheme.accent : .secondary))
+                                Text("第 \(ep.indexNumber ?? (idx + 1)) 集 · \(ep.name)")
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                Spacer()
+                                if existing != nil {
+                                    Text("已缓存").font(.caption2).foregroundStyle(.green)
+                                }
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .navigationTitle("批量离线缓存 · \(seriesTitle)")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("开始缓存(\(selectedIds.count))") {
+                        let chosen = episodes.filter { selectedIds.contains($0.id) }
+                        dismiss()
+                        onConfirm(chosen)
+                    }
+                    .disabled(selectedIds.isEmpty)
+                }
+            }
         }
     }
 }

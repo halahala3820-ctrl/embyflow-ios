@@ -163,16 +163,21 @@ public struct CachedEmbyImage: View {
 
     public var body: some View {
         ZStack {
-            Rectangle()
-                .fill(Color.secondary.opacity(0.14))
+            if image == nil {
+                ShimmerPlaceholder(cornerRadius: 0)
+            } else {
+                Rectangle()
+                    .fill(Color.secondary.opacity(0.12))
+            }
 
             if let image {
                 Image(uiImage: image)
                     .resizable()
                     .aspectRatio(contentMode: contentMode)
-                    .transition(.opacity.animation(.easeOut(duration: 0.22)))
+                    .transition(.opacity.animation(.easeOut(duration: 0.24)))
             }
         }
+        .animation(.easeOut(duration: 0.24), value: image != nil)
         .task(id: url) {
             guard let url else {
                 image = nil

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import EmbyCore
 
 /// Personal Cinema Center ("我的"): unifies account/route card, offline downloads,
@@ -79,6 +80,84 @@ public struct SettingsView: View {
                         }
                     }
                     .padding(.vertical, 4)
+                }
+            }
+
+            // MARK: 1.5 Local Watch History Strip (retains completed titles, matching Chinese video apps)
+            if !appState.watchHistory.isEmpty {
+                Section {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 12) {
+                            ForEach(appState.watchHistory.prefix(15)) { entry in
+                                NavigationLink(value: AppRoute.item(entry.seriesId ?? entry.itemId)) {
+                                    VStack(alignment: .leading, spacing: 5) {
+                                        ZStack(alignment: .bottomLeading) {
+                                            CachedEmbyImage(
+                                                url: EmbyClient.imageURL(
+                                                    baseURL: appState.activeServer?.activeBaseURL ?? "",
+                                                    itemId: entry.imageItemId,
+                                                    type: "Primary",
+                                                    tag: entry.imageTag,
+                                                    maxWidth: 320
+                                                )
+                                            )
+                                            .frame(width: 96, height: 136)
+                                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                                            VStack(alignment: .leading, spacing: 3) {
+                                                Text(entry.isCompleted ? "已看完" : "看至 \(EmbyFormatter.clock(seconds: entry.positionSeconds))")
+                                                    .font(.system(size: 9, weight: .semibold).monospacedDigit())
+                                                    .foregroundStyle(.white)
+                                                    .padding(.horizontal, 6)
+                                                    .padding(.vertical, 2)
+                                                    .background(.black.opacity(0.65), in: Capsule())
+
+                                                GeometryReader { g in
+                                                    ZStack(alignment: .leading) {
+                                                        Capsule().fill(.white.opacity(0.28))
+                                                        Capsule()
+                                                            .fill(entry.isCompleted ? Color.green : AppTheme.accent)
+                                                            .frame(width: g.size.width * entry.progressFraction)
+                                                    }
+                                                }
+                                                .frame(height: 3)
+                                            }
+                                            .padding(6)
+                                        }
+
+                                        Text(entry.title)
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                            .frame(width: 96, alignment: .leading)
+                                        if let sub = entry.subtitle {
+                                            Text(sub)
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                                .frame(width: 96, alignment: .leading)
+                                        }
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                                .contextMenu {
+                                    Button("删除此观看记录", role: .destructive) {
+                                        appState.removeWatchHistory(id: entry.id)
+                                    }
+                                }
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                } header: {
+                    HStack {
+                        Text("观看历史（\(appState.watchHistory.count)）")
+                        Spacer()
+                        Button("清空") {
+                            appState.clearWatchHistory()
+                        }
+                        .font(.caption)
+                    }
                 }
             }
 
@@ -179,6 +258,21 @@ public struct SettingsView: View {
 
                 Toggle("自动跳过片头", isOn: $appState.autoSkipIntro)
                     .onChange(of: appState.autoSkipIntro) { _ in appState.persistState() }
+
+                if UIDevice.current.userInterfaceIdiom == .phone {
+                    Toggle("开播自动横屏", isOn: $appState.autoLandscapeOnPlay)
+                        .onChange(of: appState.autoLandscapeOnPlay) { _ in appState.persistState() }
+                }
+
+                Picker("长按倍速", selection: $appState.longPressSpeed) {
+                    Text("2.0x").tag(Float(2.0))
+                    Text("2.5x").tag(Float(2.5))
+                    Text("3.0x").tag(Float(3.0))
+                }
+                .onChange(of: appState.longPressSpeed) { _ in appState.persistState() }
+
+                Toggle("后台继续听剧（切微信不断音）", isOn: $appState.allowBackgroundAudio)
+                    .onChange(of: appState.allowBackgroundAudio) { _ in appState.persistState() }
 
                 VStack(alignment: .leading) {
                     HStack {

@@ -661,4 +661,72 @@ final class EmbyCoreTests: XCTestCase {
         }
         try? FileManager.default.removeItem(at: tmpDir)
     }
+
+    func testWatchHistoryEpisodeOrganizer4KFilterAndSpeedFormatter() throws {
+        // 1. WatchHistory deduplicates by seriesId/itemId and caps at 40
+        var history: [WatchHistoryEntry] = []
+        for i in 1...45 {
+            let entry = WatchHistoryEntry(
+                itemId: "ep-\(i)",
+                seriesId: i == 45 ? "series-1" : "series-\(i)",
+                title: "剧集 \(i)",
+                subtitle: "第 \(i) 集",
+                imageItemId: "series-\(i)",
+                imageTag: nil,
+                positionSeconds: 1800,
+                durationSeconds: 2000
+            )
+            history = WatchHistoryManager.record(entry, into: history)
+        }
+        XCTAssertEqual(history.count, WatchHistoryManager.maxEntries)
+        XCTAssertEqual(history.first?.id, "series-1")
+        XCTAssertTrue(history.first?.isCompleted == false)
+
+        let completed = WatchHistoryEntry(
+            itemId: "m-1", seriesId: nil, title: "电影", subtitle: nil,
+            imageItemId: "m-1", imageTag: nil, positionSeconds: 950, durationSeconds: 1000
+        )
+        XCTAssertTrue(completed.isCompleted)
+
+        // 2. EpisodeListOrganizer segments >24 episodes and supports descending order
+        let eps = Array(1...52)
+        let segs = EpisodeListOrganizer.segments(totalCount: eps.count)
+        XCTAssertEqual(segs.map(\.title), ["1-20", "21-40", "41-52"])
+        let secondChunk = EpisodeListOrganizer.visibleEpisodes(from: eps, segmentIndex: 1, descending: false)
+        XCTAssertEqual(secondChunk.first?.item, 21)
+        XCTAssertEqual(secondChunk.last?.item, 40)
+        let descFirst = EpisodeListOrganizer.visibleEpisodes(from: eps, segmentIndex: 0, descending: true)
+        XCTAssertEqual(descFirst.first?.item, 52)
+        XCTAssertEqual(descFirst.last?.item, 33)
+
+        // Short series (<= 24) does not segment
+        XCTAssertTrue(EpisodeListOrganizer.segments(totalCount: 16).isEmpty)
+
+        // 3. 4K filter criterion & posterQualityBadge
+        let json = """
+        [
+          {
+            "Id": "m4k", "Name": "沙丘 2", "Type": "Movie", "ProductionYear": 2024,
+            "MediaSources": [{"Id":"s1","MediaStreams":[{"Index":0,"Type":"Video","Width":3840,"Height":2160,"VideoRangeType":"DOVIWithHDR10"}]}]
+          },
+          {
+            "Id": "m1080", "Name": "喜剧之王", "Type": "Movie", "ProductionYear": 1999,
+            "MediaSources": [{"Id":"s2","MediaStreams":[{"Index":0,"Type":"Video","Width":1920,"Height":1080}]}]
+          }
+        ]
+        """
+        let decoded = try JSONDecoder().decode([MediaItem].self, from: Data(json.utf8))
+        let only4K = LibraryFilterCriteria(only4K: true)
+        XCTAssertTrue(only4K.matches(decoded[0]))
+        XCTAssertFalse(only4K.matches(decoded[1]))
+        XCTAssertEqual(decoded[0].posterQualityBadge, "杜比")
+        XCTAssertNil(decoded[1].posterQualityBadge)
+
+        // 4. Speed formatter & DanmakuPlatformHelper
+        XCTAssertEqual(EmbyFormatter.speed(bytesPerSecond: 13_107_200), "12.5 MB/s")
+        XCTAssertEqual(EmbyFormatter.speed(bytesPerSecond: 512_000), "500 KB/s")
+        XCTAssertEqual(DanmakuPlatformHelper.platformBadge(for: "狂飙 (iqiyi)", typeDescription: nil), "爱奇艺")
+        XCTAssertEqual(DanmakuPlatformHelper.areaPresetTitle(for: 0.5), "半屏")
+        XCTAssertEqual(DanmakuPlatformHelper.areaPresetTitle(for: 1.0), "全屏（防挡字幕）")
+    }
 }

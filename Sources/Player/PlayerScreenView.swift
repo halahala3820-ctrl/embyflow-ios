@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import AVFoundation
+import AVKit
 import MediaPlayer
 import EmbyCore
 
@@ -44,7 +45,18 @@ public struct PlayerScreenView: View {
     @State private var selectedSubtitleEmbyIndex: Int?
     @State private var danmakuComments: [DanmakuComment] = []
     @State private var danmakuStatusText: String = "未配置弹幕接口"
+    @State private var danmakuQuickSources: [DanmakuAnimeSearchResult] = []
+    @State private var activeDanmakuAnimeId: Int?
+    @State private var newBlockedWordInput: String = ""
     @State private var showDanmakuMatchSheet: Bool = false
+
+    @State private var scrubberPreviewTime: Double?
+    @State private var liveNetworkSpeedText: String = ""
+    @State private var bufferingElapsedSeconds: Int = 0
+    @State private var nextEpisodeCountdown: Int?
+    @State private var nextEpisodeCountdownTask: Task<Void, Never>?
+    @State private var dismissedNextCountdown: Bool = false
+    @State private var didAutoRotateLandscape: Bool = false
 
     @State private var gestureHint: String?
     @State private var meterHUD: PlayerMeterHUD?
@@ -130,11 +142,71 @@ public struct PlayerScreenView: View {
             gestureCaptureLayer
 
             if controller.isBuffering && errorMessage == nil {
-                ProgressView()
-                    .scaleEffect(1.3)
-                    .tint(.white)
-                    .padding(16)
-                    .background(.ultraThinMaterial, in: Circle())
+                VStack(spacing: 10) {
+                    ProgressView()
+                        .scaleEffect(1.25)
+                        .tint(.white)
+                    Text(liveNetworkSpeedText.isEmpty ? "正在缓冲..." : "缓冲中 · \(liveNetworkSpeedText)")
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.92))
+                    if bufferingElapsedSeconds >= 6 {
+                        HStack(spacing: 8) {
+                            if let server = appState.activeServer, server.routes.count > 1 {
+                                Button("切备用线路") {
+                                    let nextIdx = (server.activeRouteIndex + 1) % server.routes.count
+                                    appState.switchRoute(serverId: server.id, routeIndex: nextIdx)
+                                    overrideResumeSeconds = controller.currentTime
+                                    bufferingElapsedSeconds = 0
+                                    Task { await startPlayback(for: currentItem) }
+                                }
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(AppTheme.accent, in: Capsule())
+                                .foregroundStyle(.white)
+                            }
+                            if availableMediaSources.count > 1,
+                               let lower = availableMediaSources.last(where: { $0.id != activeMediaSource?.id }) {
+                                Button("切换清晰度") {
+                                    overrideMediaSourceId = lower.id
+                                    overrideResumeSeconds = controller.currentTime
+                                    bufferingElapsedSeconds = 0
+                                    Task { await startPlayback(for: currentItem) }
+                                }
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(Color.white.opacity(0.22), in: Capsule())
+                                .foregroundStyle(.white)
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 14)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            }
+
+            // Top dynamic long-press speed pill (matching 腾讯视频 / B站 / 爱奇艺)
+            if isBoostSpeed {
+                VStack {
+                    HStack(spacing: 6) {
+                        Image(systemName: "forward.fill")
+                            .font(.caption.bold())
+                            .foregroundStyle(AppTheme.accent)
+                        Text("\(String(format: "%.1f", appState.longPressSpeed))x 倍速播放中")
+                            .font(.subheadline.weight(.bold).monospacedDigit())
+                            .foregroundStyle(.white)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(Capsule().strokeBorder(AppTheme.accent.opacity(0.6), lineWidth: 1))
+                    .padding(.top, 22)
+                    Spacer()
+                }
+                .allowsHitTesting(false)
+                .transition(.move(edge: .top).combined(with: .opacity))
             }
 
             if let seekHUD = seekPreviewHUD {
@@ -219,6 +291,53 @@ public struct PlayerScreenView: View {
                 }
             }
 
+            // Next-episode floating countdown card (bottom-right, matching 爱奇艺 / 腾讯视频)
+            if let remain = nextEpisodeCountdown, hasNextEpisode, !isLocked {
+                let nextEp = request.queue[queueIndex + 1]
+                VStack {
+                    Spacer()
+                    HStack {
+                        Spacer()
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("\(remain) 秒后自动播放下一集")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(AppTheme.accent)
+                                Text("\(nextEp.episodeCode ?? "第 \(queueIndex + 2) 集") · \(nextEp.name)")
+                                    .font(.caption2)
+                                    .foregroundStyle(.white.opacity(0.9))
+                                    .lineLimit(1)
+                            }
+                            Button("立即播放") {
+                                cancelNextEpisodeCountdown(markDismissed: true)
+                                playNextEpisode()
+                            }
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(AppTheme.accent, in: Capsule())
+
+                            Button {
+                                cancelNextEpisodeCountdown(markDismissed: true)
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.caption.bold())
+                                    .foregroundStyle(.white.opacity(0.8))
+                                    .padding(6)
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.white.opacity(0.18), lineWidth: 0.7))
+                        .padding(.trailing, 20)
+                        .padding(.bottom, showControls ? 116 : 30)
+                    }
+                }
+                .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
+
             if showControls && !isLocked && !showSidePanel {
                 controlsOverlay
             }
@@ -300,19 +419,24 @@ public struct PlayerScreenView: View {
                 appState.showToast("已自动跳过片头")
                 return
             }
-            // 3. Custom per-series Skip Outro -> automatically jump to next episode!
-            if hasNextEpisode && !hasAutoSkippedOutro && customSkip.outroSeconds > 10 && controller.duration > (customSkip.outroSeconds + 60) {
+            // 3. Custom per-series Skip Outro -> triggers graceful 5s next-episode countdown!
+            if hasNextEpisode && !hasAutoSkippedOutro && !dismissedNextCountdown && customSkip.outroSeconds > 10 && controller.duration > (customSkip.outroSeconds + 60) {
                 let triggerPoint = controller.duration - customSkip.outroSeconds
                 if newTime >= triggerPoint {
                     hasAutoSkippedOutro = true
-                    showTransientHint("即将自动跳过片尾进入下一集")
-                    playNextEpisode()
+                    startNextEpisodeCountdown(seconds: 5)
+                }
+            } else if hasNextEpisode && !dismissedNextCountdown && nextEpisodeCountdown == nil && controller.duration > 120 {
+                let remaining = controller.duration - newTime
+                if remaining > 1 && remaining <= 12 {
+                    startNextEpisodeCountdown(seconds: min(5, max(3, Int(remaining.rounded()))))
                 }
             }
         }
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
             try? AVAudioSession.sharedInstance().setActive(true)
+            controller.allowBackgroundAudio = appState.allowBackgroundAudio
             brightnessValue = Double(UIScreen.main.brightness)
             volumeValue = Double(volumeAdjuster.currentVolume())
             controller.setSubtitleAppearance(
@@ -322,6 +446,10 @@ public struct PlayerScreenView: View {
             )
             setupRemoteCommandCenter()
             setupAudioInterruptionObserver()
+            if UIDevice.current.userInterfaceIdiom == .phone && appState.autoLandscapeOnPlay && !appState.isDemoMode {
+                requestPhoneOrientation(.landscapeRight)
+                didAutoRotateLandscape = true
+            }
         }
         .task(id: currentItem.id) {
             await startPlayback(for: currentItem)
@@ -379,14 +507,16 @@ public struct PlayerScreenView: View {
             onLongPressChanged: { active in
                 if active {
                     guard !isBoostSpeed else { return }
-                    isBoostSpeed = true
+                    withAnimation(.spring(response: 0.22, dampingFraction: 0.85)) {
+                        isBoostSpeed = true
+                    }
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                    controller.setRate(2.0, temporary: true)
-                    gestureHint = "2.0x 倍速播放中"
+                    controller.setRate(appState.longPressSpeed, temporary: true)
                 } else if isBoostSpeed {
-                    isBoostSpeed = false
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        isBoostSpeed = false
+                    }
                     controller.setRate(controller.playbackRate, temporary: true)
-                    gestureHint = nil
                 }
             },
             onHorizontalPanChanged: { ratioDelta in
@@ -561,6 +691,10 @@ public struct PlayerScreenView: View {
                 }
                 .accessibilityIdentifier("player_aspect_menu")
 
+                AirPlayRoutePickerButton()
+                    .frame(width: 36, height: 36)
+                    .background(.ultraThinMaterial, in: Circle())
+
                 if controller.isPiPAvailable {
                     Button { controller.startPiPIfAvailable() } label: {
                         Image(systemName: "pip.enter")
@@ -590,22 +724,37 @@ public struct PlayerScreenView: View {
             // Bottom transport bar
             VStack(spacing: 12) {
                 HStack(spacing: 10) {
-                    Text(EmbyFormatter.clock(seconds: controller.currentTime))
+                    Text(EmbyFormatter.clock(seconds: scrubberPreviewTime ?? controller.currentTime))
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.white)
+                        .frame(minWidth: 44, alignment: .leading)
 
-                    Slider(
-                        value: Binding(
-                            get: { controller.currentTime },
-                            set: { controller.seek(to: $0) }
-                        ),
-                        in: 0...max(1, controller.duration)
+                    PlayerScrubberBar(
+                        currentTime: scrubberPreviewTime ?? controller.currentTime,
+                        bufferedEndTime: min(controller.duration, controller.currentTime + controller.bufferedSeconds),
+                        duration: max(1, controller.duration),
+                        markerTimes: scrubberMarkerTimes,
+                        onScrubChanged: { previewTime in
+                            scrubberPreviewTime = previewTime
+                            seekPreviewHUD = SeekPreviewHUD(
+                                target: previewTime,
+                                delta: previewTime - controller.currentTime
+                            )
+                            autoHideTask?.cancel()
+                        },
+                        onScrubEnded: { finalTime in
+                            scrubberPreviewTime = nil
+                            seekPreviewHUD = nil
+                            controller.seek(to: finalTime)
+                            updateNowPlayingInfo()
+                            scheduleAutoHideControls()
+                        }
                     )
-                    .tint(AppTheme.accent)
 
                     Text(EmbyFormatter.clock(seconds: controller.duration))
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.white)
+                        .frame(minWidth: 44, alignment: .trailing)
                 }
 
                 HStack(spacing: 12) {
@@ -1068,6 +1217,7 @@ public struct PlayerScreenView: View {
                                 Text(danmakuStatusText)
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
+                                    .lineLimit(2)
                                 Spacer()
                                 Button("手动匹配") {
                                     showDanmakuMatchSheet = true
@@ -1077,11 +1227,55 @@ public struct PlayerScreenView: View {
                                 .controlSize(.small)
                             }
 
+                            if danmakuQuickSources.count > 1 {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text("快速切换弹幕平台源").font(.caption2).foregroundStyle(.secondary)
+                                    ScrollView(.horizontal, showsIndicators: false) {
+                                        HStack(spacing: 6) {
+                                            ForEach(danmakuQuickSources.prefix(5)) { cand in
+                                                let badge = DanmakuPlatformHelper.platformBadge(for: cand.animeTitle, typeDescription: cand.typeDescription) ?? cand.animeTitle
+                                                let active = cand.animeId == activeDanmakuAnimeId
+                                                Button(badge) {
+                                                    Task { await switchDanmakuCandidate(cand) }
+                                                }
+                                                .font(.caption2.weight(.semibold))
+                                                .padding(.horizontal, 10)
+                                                .padding(.vertical, 5)
+                                                .background(active ? AppTheme.accent : Color.white.opacity(0.12), in: Capsule())
+                                                .foregroundStyle(.white)
+                                                .buttonStyle(.plain)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
                             Toggle("显示弹幕", isOn: $appState.danmakuStyle.enabled)
                             Toggle("合并重复", isOn: $appState.danmakuStyle.mergeDuplicates)
                             Toggle("屏蔽顶部", isOn: $appState.danmakuStyle.hideTop)
                             Toggle("屏蔽底部", isOn: $appState.danmakuStyle.hideBottom)
                             Toggle("屏蔽彩色", isOn: $appState.danmakuStyle.hideColor)
+
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("显示区域：\(DanmakuPlatformHelper.areaPresetTitle(for: appState.danmakuStyle.areaRatio))")
+                                    .font(.caption)
+                                HStack(spacing: 6) {
+                                    ForEach([(0.25, "1/4"), (0.50, "半屏"), (0.75, "3/4"), (1.0, "全屏")], id: \.0) { ratio, label in
+                                        let active = abs(appState.danmakuStyle.areaRatio - ratio) < 0.08
+                                        Button(label) {
+                                            appState.danmakuStyle.areaRatio = ratio
+                                            appState.persistState()
+                                        }
+                                        .font(.caption2.weight(.semibold))
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 6)
+                                        .background(active ? AppTheme.accent : Color.white.opacity(0.10), in: Capsule())
+                                        .foregroundStyle(.white)
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                            }
+
                             Text("不透明度：\(Int(appState.danmakuStyle.opacity * 100))%").font(.caption)
                             Slider(value: $appState.danmakuStyle.opacity, in: 0.1...1.0, step: 0.05)
                             Text("字号缩放：\(String(format: "%.1fx", appState.danmakuStyle.fontScale))").font(.caption)
@@ -1095,10 +1289,45 @@ public struct PlayerScreenView: View {
                                 in: 1...5,
                                 step: 1
                             )
-                            Text("显示区域：\(Int(appState.danmakuStyle.areaRatio * 100))%").font(.caption)
-                            Slider(value: $appState.danmakuStyle.areaRatio, in: 0.25...1.0, step: 0.25)
                             Text("时间偏移：\(String(format: "%+.1fs", appState.danmakuStyle.timeOffsetSeconds))").font(.caption)
                             Slider(value: $appState.danmakuStyle.timeOffsetSeconds, in: -10...10, step: 0.5)
+
+                            // Inline blocked words right inside the player drawer
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("快捷屏蔽词（防剧透/刷屏）").font(.caption).foregroundStyle(.secondary)
+                                HStack(spacing: 6) {
+                                    TextField("输入屏蔽词...", text: $newBlockedWordInput)
+                                        .textFieldStyle(.roundedBorder)
+                                        .font(.caption)
+                                        .submitLabel(.done)
+                                        .onSubmit { addInlineBlockedWord() }
+                                    Button("屏蔽") { addInlineBlockedWord() }
+                                        .font(.caption.weight(.semibold))
+                                        .buttonStyle(.borderedProminent)
+                                        .controlSize(.small)
+                                        .disabled(newBlockedWordInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                }
+                                if !appState.danmakuStyle.blockedWords.isEmpty {
+                                    ScrollView(.horizontal, showsIndicators: false) {
+                                        HStack(spacing: 6) {
+                                            ForEach(appState.danmakuStyle.blockedWords, id: \.self) { word in
+                                                HStack(spacing: 4) {
+                                                    Text(word).font(.caption2)
+                                                    Button {
+                                                        appState.danmakuStyle.blockedWords.removeAll { $0 == word }
+                                                        appState.persistState()
+                                                    } label: {
+                                                        Image(systemName: "xmark").font(.system(size: 9, weight: .bold))
+                                                    }
+                                                }
+                                                .padding(.horizontal, 8)
+                                                .padding(.vertical, 4)
+                                                .background(Color.white.opacity(0.14), in: Capsule())
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                         .foregroundStyle(.white)
                         .onChange(of: appState.danmakuStyle) { _ in appState.persistState() }
@@ -1335,6 +1564,14 @@ public struct PlayerScreenView: View {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
                 guard !Task.isCancelled else { break }
                 updateNowPlayingInfo()
+                if controller.isBuffering {
+                    bufferingElapsedSeconds += 1
+                    let bps = await appState.streamProxy.currentBytesPerSecond()
+                    liveNetworkSpeedText = bps > 512 ? EmbyFormatter.speed(bytesPerSecond: bps) : ""
+                } else {
+                    bufferingElapsedSeconds = 0
+                    liveNetworkSpeedText = ""
+                }
                 let audioLabel = activeMediaSource?.audioStreams.first(where: { $0.index == selectedAudioEmbyIndex })?.readableLabel ?? "-"
                 let subLabel = activeMediaSource?.subtitleStreams.first(where: { $0.index == selectedSubtitleEmbyIndex })?.readableLabel ?? "关"
                 let engineName = controller.activeEngine.rawValue
@@ -1426,7 +1663,18 @@ public struct PlayerScreenView: View {
                 let loaded = try await appState.danmakuService.fetchComments(apiBase: api, episodeId: best.episodeId)
                 if loaded.count >= 80 {
                     danmakuComments = loaded
-                    danmakuStatusText = "已自动匹配：\(best.animeTitle) · \(loaded.count) 条"
+                    activeDanmakuAnimeId = best.animeId
+                    let plat = DanmakuPlatformHelper.platformBadge(for: best.animeTitle, typeDescription: best.typeDescription)
+                    danmakuStatusText = plat != nil
+                        ? "已自动匹配（\(plat!)）：\(best.animeTitle) · \(loaded.count) 条"
+                        : "已自动匹配：\(best.animeTitle) · \(loaded.count) 条"
+                    // Populate alternative platform sources asynchronously in the background
+                    Task {
+                        let clean = DanmakuSeasonMatcher.cleanTitleForSearch(rawKeyword)
+                        if let alts = try? await appState.danmakuService.searchAnime(apiBase: api, keyword: clean) {
+                            danmakuQuickSources = alts
+                        }
+                    }
                     return
                 }
                 fallbackComments = loaded
@@ -1442,6 +1690,7 @@ public struct PlayerScreenView: View {
             if results.isEmpty, let orig = item.originalTitle, !orig.isEmpty {
                 results = try await appState.danmakuService.searchAnime(apiBase: api, keyword: DanmakuSeasonMatcher.cleanTitleForSearch(orig))
             }
+            danmakuQuickSources = results
             guard !results.isEmpty else {
                 if !fallbackComments.isEmpty, let fallbackTitle {
                     danmakuComments = fallbackComments
@@ -1488,7 +1737,11 @@ public struct PlayerScreenView: View {
             guard !Task.isCancelled else { return }
             if loaded.count >= fallbackComments.count {
                 danmakuComments = loaded
-                danmakuStatusText = "已自动匹配：\(firstAnime.animeTitle) · \(loaded.count) 条"
+                activeDanmakuAnimeId = firstAnime.animeId
+                let plat = DanmakuPlatformHelper.platformBadge(for: firstAnime.animeTitle, typeDescription: firstAnime.typeDescription)
+                danmakuStatusText = plat != nil
+                    ? "已自动匹配（\(plat!)）：\(firstAnime.animeTitle) · \(loaded.count) 条"
+                    : "已自动匹配：\(firstAnime.animeTitle) · \(loaded.count) 条"
             } else if let fallbackTitle {
                 danmakuComments = fallbackComments
                 danmakuStatusText = "已自动匹配：\(fallbackTitle) · \(fallbackComments.count) 条"
@@ -1520,11 +1773,98 @@ public struct PlayerScreenView: View {
         Task { await reportProgress(force: true) }
     }
 
+    private var scrubberMarkerTimes: [Double] {
+        var markers: [Double] = []
+        if let intro = introWindow, intro.endSeconds > 5 {
+            markers.append(intro.endSeconds)
+        }
+        let customSkip = currentSeriesSkipConfig
+        if customSkip.introSeconds > 5 {
+            markers.append(customSkip.introSeconds)
+        }
+        if customSkip.outroSeconds > 10 && controller.duration > customSkip.outroSeconds + 30 {
+            markers.append(controller.duration - customSkip.outroSeconds)
+        }
+        if let chapters = currentItem.chapters {
+            for ch in chapters.prefix(12) where ch.startSeconds > 10 && ch.startSeconds < controller.duration - 10 {
+                markers.append(ch.startSeconds)
+            }
+        }
+        return markers
+    }
+
+    private func addInlineBlockedWord() {
+        let word = newBlockedWordInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !word.isEmpty else { return }
+        if !appState.danmakuStyle.blockedWords.contains(word) {
+            appState.danmakuStyle.blockedWords.append(word)
+            appState.persistState()
+        }
+        newBlockedWordInput = ""
+    }
+
+    private func switchDanmakuCandidate(_ candidate: DanmakuAnimeSearchResult) async {
+        let api = appState.danmakuAPIURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !api.isEmpty else { return }
+        danmakuStatusText = "正在切换：\(candidate.animeTitle)..."
+        do {
+            let eps = try await appState.danmakuService.fetchEpisodes(apiBase: api, animeId: candidate.animeId)
+            let epIdx = max(0, min(max(0, eps.count - 1), (currentItem.indexNumber ?? 1) - 1))
+            guard epIdx < eps.count else {
+                danmakuStatusText = "该源暂无对应集数"
+                return
+            }
+            let loaded = try await appState.danmakuService.fetchComments(apiBase: api, episodeId: eps[epIdx].episodeId)
+            danmakuComments = loaded
+            activeDanmakuAnimeId = candidate.animeId
+            let plat = DanmakuPlatformHelper.platformBadge(for: candidate.animeTitle, typeDescription: candidate.typeDescription)
+            danmakuStatusText = plat != nil
+                ? "已切换（\(plat!)）：\(candidate.animeTitle) · \(loaded.count) 条"
+                : "已切换：\(candidate.animeTitle) · \(loaded.count) 条"
+            showTransientHint("已切弹幕源（\(loaded.count) 条）")
+        } catch {
+            danmakuStatusText = "切换失败，请重试"
+        }
+    }
+
+    private func startNextEpisodeCountdown(seconds: Int) {
+        nextEpisodeCountdownTask?.cancel()
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+            nextEpisodeCountdown = seconds
+        }
+        nextEpisodeCountdownTask = Task {
+            var remaining = seconds
+            while remaining > 0 && !Task.isCancelled {
+                nextEpisodeCountdown = remaining
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                remaining -= 1
+            }
+            guard !Task.isCancelled else { return }
+            nextEpisodeCountdown = nil
+            playNextEpisode()
+        }
+    }
+
+    private func cancelNextEpisodeCountdown(markDismissed: Bool) {
+        nextEpisodeCountdownTask?.cancel()
+        nextEpisodeCountdownTask = nil
+        withAnimation(.easeOut(duration: 0.2)) {
+            nextEpisodeCountdown = nil
+        }
+        if markDismissed {
+            dismissedNextCountdown = true
+        }
+    }
+
+    private func requestPhoneOrientation(_ mask: UIInterfaceOrientationMask) {
+        guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene else { return }
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in }
+    }
+
     private func togglePhoneOrientation() {
         guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene else { return }
         let isCurrentlyLandscape = scene.interfaceOrientation.isLandscape
-        let target: UIInterfaceOrientationMask = isCurrentlyLandscape ? .portrait : .landscapeRight
-        scene.requestGeometryUpdate(.iOS(interfaceOrientations: target)) { _ in }
+        requestPhoneOrientation(isCurrentlyLandscape ? .portrait : .landscapeRight)
     }
 
     private func seek(by delta: Double) {
@@ -1620,9 +1960,14 @@ public struct PlayerScreenView: View {
                 )
             }
         }
+        appState.recordWatchHistory(item: currentItem, positionSeconds: prevPos, durationSeconds: controller.duration)
+        cancelNextEpisodeCountdown(markDismissed: false)
+        dismissedNextCountdown = false
         overrideMediaSourceId = nil
         overrideResumeSeconds = nil
         danmakuComments = []
+        danmakuQuickSources = []
+        activeDanmakuAnimeId = nil
         queueIndex = targetIndex
         currentItem = request.queue[targetIndex]
     }
@@ -1762,6 +2107,11 @@ public struct PlayerScreenView: View {
 
     private func cleanupPlayback() {
         UIApplication.shared.isIdleTimerDisabled = false
+        if didAutoRotateLandscape && UIDevice.current.userInterfaceIdiom == .phone {
+            didAutoRotateLandscape = false
+            requestPhoneOrientation(.portrait)
+        }
+        cancelNextEpisodeCountdown(markDismissed: false)
         tearDownRemoteCommandCenter()
         if let obs = interruptionObserver {
             NotificationCenter.default.removeObserver(obs)
@@ -1772,8 +2122,12 @@ public struct PlayerScreenView: View {
         telemetryTask?.cancel()
         clockTask?.cancel()
         sleepTimerTask?.cancel()
+        if !appState.isDemoMode && controller.currentTime > 3 {
+            appState.recordWatchHistory(item: currentItem, positionSeconds: controller.currentTime, durationSeconds: controller.duration)
+        }
         controller.shutdown()
         Task { await reportStop() }
+        appState.notifyPlaybackFinished()
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     }
 }
@@ -1987,4 +2341,89 @@ private struct PlayerKeyboardShortcutsModifier: ViewModifier {
             content
         }
     }
+}
+
+/// Custom Chinese-video-app style playback scrubber:
+/// - Displays translucent buffered progress bar (`bufferedEndTime`) + chapter/intro markers
+/// - Previews time smoothly while dragging and commits a single precise seek on finger release!
+private struct PlayerScrubberBar: View {
+    let currentTime: Double
+    let bufferedEndTime: Double
+    let duration: Double
+    let markerTimes: [Double]
+    let onScrubChanged: (Double) -> Void
+    let onScrubEnded: (Double) -> Void
+
+    @State private var isDragging: Bool = false
+
+    var body: some View {
+        GeometryReader { geo in
+            let safeDuration = max(1.0, duration)
+            let playedRatio = min(1.0, max(0.0, currentTime / safeDuration))
+            let bufferedRatio = min(1.0, max(playedRatio, bufferedEndTime / safeDuration))
+            let trackHeight: CGFloat = isDragging ? 6 : 4
+            let knobSize: CGFloat = isDragging ? 18 : 13
+
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.white.opacity(0.24))
+                    .frame(height: trackHeight)
+
+                Capsule()
+                    .fill(Color.white.opacity(0.52))
+                    .frame(width: max(0, geo.size.width * bufferedRatio), height: trackHeight)
+
+                Capsule()
+                    .fill(AppTheme.accent)
+                    .frame(width: max(0, geo.size.width * playedRatio), height: trackHeight)
+
+                // Chapter / Intro / Outro markers
+                ForEach(Array(markerTimes.enumerated()), id: \.offset) { _, mark in
+                    let markRatio = min(0.99, max(0.01, mark / safeDuration))
+                    Circle()
+                        .fill(Color.white.opacity(0.9))
+                        .frame(width: 4, height: 4)
+                        .offset(x: geo.size.width * markRatio - 2)
+                }
+
+                Circle()
+                    .fill(Color.white)
+                    .shadow(color: .black.opacity(0.35), radius: 3)
+                    .frame(width: knobSize, height: knobSize)
+                    .offset(x: max(0, min(geo.size.width - knobSize, geo.size.width * playedRatio - knobSize / 2)))
+            }
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        if !isDragging {
+                            isDragging = true
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        }
+                        let ratio = min(1.0, max(0.0, Double(value.location.x / max(1, geo.size.width))))
+                        onScrubChanged(ratio * safeDuration)
+                    }
+                    .onEnded { value in
+                        let ratio = min(1.0, max(0.0, Double(value.location.x / max(1, geo.size.width))))
+                        isDragging = false
+                        onScrubEnded(ratio * safeDuration)
+                    }
+            )
+        }
+        .frame(height: 28)
+    }
+}
+
+/// Native iOS AirPlay / Bluetooth audio route picker for casting to Apple TV / smart TVs / HomePod.
+private struct AirPlayRoutePickerButton: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let picker = AVRoutePickerView()
+        picker.tintColor = .white
+        picker.activeTintColor = UIColor(AppTheme.accent)
+        picker.prioritizesVideoDevices = true
+        return picker
+    }
+
+    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
 }
