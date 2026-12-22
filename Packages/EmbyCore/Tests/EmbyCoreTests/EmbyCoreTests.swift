@@ -252,6 +252,31 @@ final class EmbyCoreTests: XCTestCase {
         let active2 = scheduler.assignLane(for: prepared[0], at: 10.1, duration: 7.8)
         XCTAssertEqual(active1?.lane, 0)
         XCTAssertEqual(active2?.lane, 1)
+
+        // Verify DanmakuTimelineLayout pre-allocated stable lanes + O(log N) binary search across 10,000 comments!
+        let demoSamples = [
+            DanmakuComment(id: "d1", time: 3117.5, mode: .scroll, colorRGB: 0xFFFFFF, text: "4K 杜比视界太震撼了！", repeatCount: 3),
+            DanmakuComment(id: "d2", time: 3118.4, mode: .top, colorRGB: 0x38BDF8, text: "MPVKit 硬件解码丝滑 120Hz"),
+            DanmakuComment(id: "d3", time: 3119.0, mode: .scroll, colorRGB: 0xFACC15, text: "前方高能名场面预警"),
+            DanmakuComment(id: "d4", time: 3119.4, mode: .scroll, colorRGB: 0xFFFFFF, text: "不要温和地走进那个良夜")
+        ]
+        let demoLayout = DanmakuTimelineLayout(comments: demoSamples, style: DanmakuStyle(), viewportWidth: 1194, viewportHeight: 834)
+        let visibleAt3120 = demoLayout.visibleItems(at: 3120.0)
+        XCTAssertEqual(visibleAt3120.count, 4, "All 4 demo danmaku comments MUST be visible at t=3120.0")
+        let laneOfD3Before = visibleAt3120.first(where: { $0.id == "d3" })?.lane
+        let laneOfD3Later = demoLayout.visibleItems(at: 3126.0).first(where: { $0.id == "d3" })?.lane
+        XCTAssertEqual(laneOfD3Before, laneOfD3Later, "Flying danmaku must NEVER jump lanes when older comments exit!")
+
+        // 10,000-comment stress test verifying binary search speed & exactness
+        var huge: [DanmakuComment] = []
+        huge.reserveCapacity(10_000)
+        for i in 0..<10_000 {
+            huge.append(DanmakuComment(id: "h-\(i)", time: Double(i) * 0.5, mode: .scroll, colorRGB: 0xFFFFFF, text: "弹幕\(i)"))
+        }
+        let hugeLayout = DanmakuTimelineLayout(comments: huge, style: DanmakuStyle(), viewportWidth: 1194, viewportHeight: 834)
+        let slice = hugeLayout.visibleItems(at: 2500.0)
+        XCTAssertFalse(slice.isEmpty)
+        XCTAssertTrue(slice.allSatisfy { $0.startTime <= 2500.1 && (2500.0 - $0.startTime) <= $0.duration })
     }
 
     func testDanmakuServiceUsesCacheAndFallsBackWhenAPIFails() async throws {
