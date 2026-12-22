@@ -198,12 +198,21 @@ public struct SettingsView: View {
             }
 
             // MARK: 4. Danmaku Preferences
-            Section("弹幕偏好") {
+            Section {
                 TextField("弹幕服务地址（留空则关闭）", text: $appState.danmakuAPIURL)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
                     .onSubmit { appState.persistState() }
+
+                if appState.danmakuAPIURL != DanmakuService.defaultPublicAPIBase {
+                    Button("恢复默认自动弹幕接口") {
+                        appState.danmakuAPIURL = DanmakuService.defaultPublicAPIBase
+                        appState.persistState()
+                        appState.showToast("已恢复默认弹幕自动匹配接口")
+                    }
+                    .font(.caption)
+                }
 
                 Toggle("默认开启弹幕", isOn: $appState.danmakuStyle.enabled)
                     .onChange(of: appState.danmakuStyle.enabled) { _ in appState.persistState() }
@@ -243,6 +252,10 @@ public struct SettingsView: View {
                         .font(.caption)
                     }
                 }
+            } header: {
+                Text("弹幕偏好")
+            } footer: {
+                Text("默认已接入自动弹幕匹配接口，影片开播即自动按片名匹配；如需关闭可将服务地址清空。")
             }
 
             // MARK: 5. Storage Space

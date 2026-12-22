@@ -36,28 +36,55 @@ final class EmbyFlowScreenshotTests: XCTestCase {
         sleep(2)
         snap("02_Home")
 
-        // Tap "国产剧" channel pill on Home to verify Multi-Dimensional Library Filter Bar
+        // 1. Tap "国产剧" channel pill on Home -> apply "科幻" filter -> tap a filtered movie -> MUST enter Detail immediately!
         let dramaChip = app.buttons["国产剧"].firstMatch
-        if dramaChip.waitForExistence(timeout: 3) {
-            dramaChip.tap()
+        XCTAssertTrue(dramaChip.waitForExistence(timeout: 5), "Home channel pill 国产剧 must exist")
+        dramaChip.tap()
+        sleep(1)
+
+        let scifiPill = app.buttons["科幻"].firstMatch
+        XCTAssertTrue(scifiPill.waitForExistence(timeout: 4), "Filter pill 科幻 must exist")
+        scifiPill.tap()
+        sleep(1)
+        snap("02b_Library_Filters")
+
+        let filteredPoster = app.buttons["library_poster_demo-movie-1"].firstMatch
+        XCTAssertTrue(filteredPoster.waitForExistence(timeout: 4), "Filtered Sci-Fi poster must exist")
+        filteredPoster.tap()
+        XCTAssertTrue(
+            app.buttons["detail_play_button"].waitForExistence(timeout: 5),
+            "Tapping a filtered movie MUST push ItemDetailView immediately without pressing Back!"
+        )
+        sleep(1)
+        snap("03_Detail")
+
+        // 2. Navigate to Search -> tap hot tag "科幻" -> tap a result poster -> MUST enter Detail immediately!
+        if isPad {
+            let searchCell = app.staticTexts["搜索"].firstMatch
+            XCTAssertTrue(searchCell.waitForExistence(timeout: 4))
+            searchCell.tap()
+        } else {
+            let searchTab = app.tabBars.buttons["搜索"].firstMatch
+            XCTAssertTrue(searchTab.waitForExistence(timeout: 4))
+            searchTab.tap()
+        }
+        sleep(1)
+        let hotTag = app.buttons["科幻"].firstMatch
+        if hotTag.waitForExistence(timeout: 4) {
+            hotTag.tap()
             sleep(2)
-            snap("02b_Library_Filters")
-            let backBtn = app.navigationBars.buttons.element(boundBy: 0)
-            if backBtn.exists {
-                backBtn.tap()
-                sleep(1)
-            }
+            snap("02c_Search_Results")
+            let searchPoster = app.buttons["search_poster_demo-movie-1"].firstMatch
+            XCTAssertTrue(searchPoster.waitForExistence(timeout: 4), "Search result poster must exist")
+            searchPoster.tap()
+            XCTAssertTrue(
+                app.buttons["detail_play_button"].waitForExistence(timeout: 5),
+                "Tapping a search result MUST push ItemDetailView immediately!"
+            )
+            sleep(1)
         }
 
-        // Open Movie Detail (4K Dolby Vision + Multi-version + Cast)
-        let detailBtn = app.buttons["hero_detail_button"].firstMatch
-        if detailBtn.waitForExistence(timeout: 5) {
-            detailBtn.tap()
-            sleep(2)
-            snap("03_Detail")
-        }
-
-        // Navigate to Mine center (Tab on iPhone, Sidebar on iPad)
+        // 3. Navigate to Mine center (Tab on iPhone, Sidebar on iPad)
         if isPad {
             let mineCell = app.staticTexts["我的"].firstMatch
             if mineCell.waitForExistence(timeout: 3) {
@@ -83,14 +110,24 @@ final class EmbyFlowScreenshotTests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
         sleep(2)
+
+        // Verify single-tap on center does NOT trigger 2.0x speed!
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        usleep(450_000)
+        XCTAssertFalse(app.staticTexts["2.0x 倍速播放中"].exists, "Single tap MUST NOT trigger 2x speed!")
+        // Tap again to bring HUD back
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        sleep(1)
         snap("05_Player_Landscape")
 
-        // Open Tracks / Danmaku side drawer and capture layout
-        let tracksBtn = app.buttons["player_tracks_button"].firstMatch
-        if tracksBtn.waitForExistence(timeout: 4) {
-            tracksBtn.tap()
-            sleep(1)
-            snap("06_Player_Drawer")
-        }
+        // Open Display / Brightness & Volume drawer and assert visible sliders + 4 aspect modes
+        let displayBtn = app.buttons["player_display_button"].firstMatch
+        XCTAssertTrue(displayBtn.waitForExistence(timeout: 4), "Player display/brightness/volume button must exist")
+        displayBtn.tap()
+        sleep(1)
+        XCTAssertTrue(app.staticTexts["屏幕亮度"].waitForExistence(timeout: 3), "Brightness slider label must be visible")
+        XCTAssertTrue(app.staticTexts["媒体音量"].waitForExistence(timeout: 3), "Volume slider label must be visible")
+        XCTAssertTrue(app.buttons["铺满屏幕"].waitForExistence(timeout: 3), "Stretch aspect mode button must be visible")
+        snap("06_Player_Drawer")
     }
 }

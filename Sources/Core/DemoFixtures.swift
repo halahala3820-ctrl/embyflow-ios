@@ -104,11 +104,11 @@ public enum DemoFixtures {
 
     public static let latestItems: [MediaItem] = decodeJSON("""
     [
-      {"Id":"demo-movie-1","Name":"星际穿越","Type":"Movie","ProductionYear":2014,"CommunityRating":9.4},
-      {"Id":"demo-m2","Name":"沙丘 2","Type":"Movie","ProductionYear":2024,"CommunityRating":8.6},
-      {"Id":"demo-m3","Name":"奥本海默","Type":"Movie","ProductionYear":2023,"CommunityRating":8.8},
-      {"Id":"demo-m4","Name":"流浪地球 2","Type":"Movie","ProductionYear":2023,"CommunityRating":8.3},
-      {"Id":"demo-m5","Name":"葬送的芙莉莲","Type":"Series","ProductionYear":2023,"CommunityRating":9.5,"UserData":{"UnplayedItemCount":8}}
+      {"Id":"demo-movie-1","Name":"星际穿越","Type":"Movie","ProductionYear":2014,"CommunityRating":9.4,"Genres":["科幻","冒险","剧情"]},
+      {"Id":"demo-m2","Name":"沙丘 2","Type":"Movie","ProductionYear":2024,"CommunityRating":8.6,"Genres":["科幻","冒险","动作"]},
+      {"Id":"demo-m3","Name":"奥本海默","Type":"Movie","ProductionYear":2023,"CommunityRating":8.8,"Genres":["剧情","历史"]},
+      {"Id":"demo-m4","Name":"流浪地球 2","Type":"Movie","ProductionYear":2023,"CommunityRating":8.3,"Genres":["科幻","冒险","动作"]},
+      {"Id":"demo-m5","Name":"葬送的芙莉莲","Type":"Series","ProductionYear":2023,"CommunityRating":9.5,"Genres":["动画","奇幻","冒险"],"UserData":{"UnplayedItemCount":8}}
     ]
     """)
 

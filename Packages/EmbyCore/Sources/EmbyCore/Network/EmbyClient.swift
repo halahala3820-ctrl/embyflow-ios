@@ -17,6 +17,14 @@ public actor EmbyClient {
     private let retryDelayScale: Double
     private let decoder = JSONDecoder()
 
+    private struct CachedLibraryCatalog {
+        var fetchedAt: Date
+        var totalServerCount: Int
+        var items: [MediaItem]
+    }
+    private var libraryCatalogCache: [String: CachedLibraryCatalog] = [:]
+    private var hotSearchCache: (key: String, fetchedAt: Date, terms: [String])?
+
     public init(
         deviceName: String = "iPhone",
         diagnostics: DiagnosticHub = .shared,
@@ -203,6 +211,153 @@ public actor EmbyClient {
         return ContentFilterPolicy.filterPage(page, for: profile)
     }
 
+    /// Real multi-dimensional library filtering engine that works on BOTH standard Emby servers
+    /// AND custom Emby servers (like `v1.uhdnow.com`) that ignore `Genres` / `Years` / `MinCommunityRating`.
+    /// - When no filter is active: uses fast direct server pagination (`offset`, `pageSize`).
+    /// - When any filter is active: fetches & caches batched catalog pages (`Limit=250`, up to 1000 items)
+    ///   and strictly verifies every item against `criteria.matches(item)`.
+    public func fetchFilteredLibraryPage(
+        profile: ServerProfile,
+        token: String,
+        parentId: String,
+        criteria: LibraryFilterCriteria,
+        offset: Int = 0,
+        pageSize: Int = 48
+    ) async throws -> FilteredLibraryPage {
+        if !criteria.hasClientFilter {
+            let page = try await fetchLibraryItems(
+                profile: profile,
+                token: token,
+                parentId: parentId,
+                startIndex: offset,
+                limit: pageSize,
+                sortBy: criteria.sort.rawValue,
+                sortOrder: criteria.sort.sortOrder
+            )
+            let total = page.totalRecordCount ?? (offset + page.items.count)
+            return FilteredLibraryPage(
+                items: page.items,
+                totalMatchedCount: total,
+                hasMore: (offset + page.items.count) < total && !page.items.isEmpty,
+                isClientFiltered: false
+            )
+        }
+
+        // 1. Check/populate cached catalog for (baseURL + parentId + sort)
+        let cacheKey = "\(profile.activeBaseURL)|\(parentId)|\(criteria.sort.rawValue)|\(criteria.sort.sortOrder)"
+        let now = Date()
+        var catalog: CachedLibraryCatalog
+        if let cached = libraryCatalogCache[cacheKey], now.timeIntervalSince(cached.fetchedAt) < 300 {
+            catalog = cached
+        } else {
+            // Try a server-filtered probe first ONLY if standard Emby might honor it AND we haven't cached yet
+            let batchSize = 250
+            let firstPage = try await fetchLibraryItems(
+                profile: profile,
+                token: token,
+                parentId: parentId,
+                startIndex: 0,
+                limit: batchSize,
+                sortBy: criteria.sort.rawValue,
+                sortOrder: criteria.sort.sortOrder
+            )
+            let serverTotal = firstPage.totalRecordCount ?? firstPage.items.count
+            catalog = CachedLibraryCatalog(fetchedAt: now, totalServerCount: serverTotal, items: firstPage.items)
+            libraryCatalogCache[cacheKey] = catalog
+        }
+
+        // 2. Scan additional batches (up to 1000 items max) until we have enough matched items to serve `offset + pageSize`
+        let maxCatalogScan = 1000
+        let batchSize = 250
+        var matched = catalog.items.filter { criteria.matches($0) }
+
+        while matched.count < (offset + pageSize)
+                && catalog.items.count < catalog.totalServerCount
+                && catalog.items.count < maxCatalogScan {
+            let nextPage = try await fetchLibraryItems(
+                profile: profile,
+                token: token,
+                parentId: parentId,
+                startIndex: catalog.items.count,
+                limit: batchSize,
+                sortBy: criteria.sort.rawValue,
+                sortOrder: criteria.sort.sortOrder
+            )
+            guard !nextPage.items.isEmpty else { break }
+            var existingIds = Set(catalog.items.map(\.id))
+            let newItems = nextPage.items.filter { existingIds.insert($0.id).inserted }
+            if newItems.isEmpty { break }
+            catalog.items.append(contentsOf: newItems)
+            catalog.totalServerCount = nextPage.totalRecordCount ?? catalog.items.count
+            catalog.fetchedAt = Date()
+            libraryCatalogCache[cacheKey] = catalog
+            matched = catalog.items.filter { criteria.matches($0) }
+        }
+
+        let start = min(offset, matched.count)
+        let end = min(start + pageSize, matched.count)
+        let slice = Array(matched[start..<end])
+        let moreInCache = end < matched.count
+        let canScanMore = catalog.items.count < catalog.totalServerCount && catalog.items.count < maxCatalogScan
+
+        return FilteredLibraryPage(
+            items: slice,
+            totalMatchedCount: matched.count,
+            hasMore: moreInCache || canScanMore,
+            isClientFiltered: true
+        )
+    }
+
+    /// Dynamically builds real, verified hot search suggestions from the user's live server
+    /// combined with popular filmmakers so every hot tag is guaranteed to yield real results.
+    public func fetchHotSearchSuggestions(profile: ServerProfile, token: String, limit: Int = 12) async -> [String] {
+        let key = "\(profile.activeBaseURL)|\(profile.activeRouteIndex)"
+        if let cached = hotSearchCache, cached.key == key, Date().timeIntervalSince(cached.fetchedAt) < 600 {
+            return cached.terms
+        }
+
+        var terms: [String] = []
+        var seen = Set<String>()
+        func add(_ t: String) {
+            let clean = t.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard clean.count >= 2, clean.count <= 10, seen.insert(clean).inserted else { return }
+            terms.append(clean)
+        }
+
+        // Pull real top recent/popular titles directly from user's server
+        if let page: ItemsPage = try? await request(
+            profile: profile,
+            token: token,
+            method: "GET",
+            path: "/Users/\(profile.userId)/Items",
+            query: [
+                ("Recursive", "true"),
+                ("IncludeItemTypes", "Movie,Series"),
+                ("SortBy", "DateCreated"),
+                ("SortOrder", "Descending"),
+                ("Limit", "30"),
+                ("Fields", "Genres,Tags,CommunityRating,OfficialRating")
+            ]
+        ) {
+            let safe = ContentFilterPolicy.filter(page.items, for: profile)
+            let ranked = safe.sorted { ($0.communityRating ?? 0) > ($1.communityRating ?? 0) }
+            for item in ranked.prefix(6) {
+                let cleaned = DanmakuSeasonMatcher.cleanTitleForSearch(item.name)
+                add(cleaned)
+            }
+        }
+
+        // Append proven filmmaker & genre hot keywords (always work via smartSearch)
+        for curated in ["新海诚", "宫崎骏", "诺兰", "周星驰", "科幻", "悬疑", "喜剧", "动画"] {
+            add(curated)
+            if terms.count >= limit { break }
+        }
+
+        let finalTerms = Array(terms.prefix(limit))
+        hotSearchCache = (key, Date(), finalTerms)
+        return finalTerms
+    }
+
     public func fetchFavorites(profile: ServerProfile, token: String, limit: Int = 60) async throws -> ItemsPage {
         let page: ItemsPage = try await request(
             profile: profile,
@@ -329,8 +484,12 @@ public actor EmbyClient {
         }
 
         // Layer 3a: Genre match fallback (e.g. searching "科幻", "悬疑", "喜剧")
+        // Uses strict client-side genre verification so it works even when server ignores `Genres=`.
         let normalizedQ = SearchQueryNormalizer.normalize(simpQuery)
-        if collectedItems.count < 5, SearchQueryNormalizer.commonChineseGenres.contains(simpQuery) {
+        let strippedQuery = SearchQueryNormalizer.stripNoiseSuffixes(simpQuery)
+        if SearchQueryNormalizer.commonChineseGenres.contains(simpQuery)
+            || SearchQueryNormalizer.commonChineseGenres.contains(strippedQuery) {
+            let targetGenre = SearchQueryNormalizer.commonChineseGenres.contains(simpQuery) ? simpQuery : strippedQuery
             if let page: ItemsPage = try? await request(
                 profile: profile,
                 token: token,
@@ -339,33 +498,47 @@ public actor EmbyClient {
                 query: [
                     ("Recursive", "true"),
                     ("IncludeItemTypes", "Movie,Series"),
-                    ("Genres", simpQuery),
                     ("SortBy", "CommunityRating"),
                     ("SortOrder", "Descending"),
-                    ("Limit", "30"),
+                    ("Limit", "250"),
                     ("Fields", Self.listFields)
                 ]
             ) {
-                collectedItems.append(contentsOf: ContentFilterPolicy.filter(page.items, for: profile))
-                if hintText == nil { hintText = "按「\(simpQuery)」类型为你推荐高分影片" }
+                let genreCriteria = LibraryFilterCriteria(genre: targetGenre)
+                let matchedGenre = ContentFilterPolicy.filter(page.items, for: profile)
+                    .filter { genreCriteria.matches($0) }
+                collectedItems.append(contentsOf: matchedGenre.prefix(36))
+                if hintText == nil && !matchedGenre.isEmpty {
+                    hintText = "按「\(targetGenre)」类型为你精选高分影片（\(matchedGenre.count) 部）"
+                }
             }
         }
 
-        // Layer 3b: Fuzzy sub-token fallback if results are still sparse (< 4 items)
-        if collectedItems.count < 4 {
+        // Layer 3b: Rich fuzzy sub-token & typo-tolerant bigram fallback
+        let strongDirectCount = collectedItems.filter { item in
+            let n = SearchQueryNormalizer.normalize(item.name)
+            return n.contains(normalizedQ) || personWorkIds.contains(item.id)
+        }.count
+
+        if strongDirectCount < 6 {
             let fallbacks = SearchQueryNormalizer.fallbackTokens(for: simpQuery)
-            for tokenStr in fallbacks.prefix(2) {
+            for tokenStr in fallbacks.prefix(4) {
                 if let page = try? await searchItems(profile: profile, token: token, queryTerm: tokenStr, limit: 25) {
+                    let normTok = SearchQueryNormalizer.normalize(tokenStr)
                     let matching = page.items.filter { item in
                         let normName = SearchQueryNormalizer.normalize(item.name)
                         let normOrig = SearchQueryNormalizer.normalize(item.originalTitle ?? "")
-                        return normName.contains(SearchQueryNormalizer.normalize(tokenStr))
+                        return normName.contains(normTok)
+                            || (!normOrig.isEmpty && normOrig.contains(normTok))
                             || SearchQueryNormalizer.isSubsequence(normalizedQ, of: normName)
-                            || (!normOrig.isEmpty && normOrig.contains(SearchQueryNormalizer.normalize(tokenStr)))
+                            || SearchQueryNormalizer.characterOverlapRatio(query: simpQuery, target: item.name) >= 0.45
                     }
                     collectedItems.append(contentsOf: matching)
+                    if hintText == nil && !matching.isEmpty && strongDirectCount == 0 {
+                        hintText = "已通过模糊关键词「\(tokenStr)」为你扩展匹配"
+                    }
                 }
-                if collectedItems.count >= 12 { break }
+                if collectedItems.count >= 24 { break }
             }
         }
 

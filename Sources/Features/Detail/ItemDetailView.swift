@@ -50,9 +50,6 @@ public struct ItemDetailView: View {
             }
         }
         .navigationBarTitleDisplayMode(.inline)
-        .navigationDestination(for: String.self) { id in
-            ItemDetailView(itemId: id)
-        }
         .task(id: itemId) {
             await loadDetail()
         }
@@ -491,7 +488,7 @@ public struct ItemDetailView: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         LazyHStack(spacing: 14) {
                             ForEach(people.prefix(18)) { person in
-                                NavigationLink(destination: PersonWorksView(person: person)) {
+                                NavigationLink(value: AppRoute.person(person)) {
                                     VStack(spacing: 6) {
                                         CachedEmbyImage(
                                             url: EmbyClient.imageURL(
@@ -532,7 +529,7 @@ public struct ItemDetailView: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         LazyHStack(spacing: 14) {
                             ForEach(similarItems) { sim in
-                                NavigationLink(value: sim.id) {
+                                NavigationLink(value: AppRoute.item(sim.id)) {
                                     PosterCard(item: sim, baseURL: baseURL, width: sizeClass == .regular ? 148 : 120)
                                 }
                                 .buttonStyle(.plain)
@@ -590,7 +587,7 @@ public struct ItemDetailView: View {
         do {
             let detail = try await appState.client.fetchItemDetail(profile: server, token: token, itemId: itemId)
             item = detail
-            selectedSourceId = detail.mediaSources?.first?.id
+            selectedSourceId = detail.mediaSources.flatMap { MediaSource.bestQuality(in: $0) }?.id ?? detail.mediaSources?.first?.id
             isFavorite = detail.userData?.isFavorite ?? false
             isPlayed = detail.userData?.played ?? false
             if let people = detail.people, !people.isEmpty {

@@ -47,9 +47,10 @@ public final class AppState: ObservableObject {
     @Published public var preferLocalCacheProxy: Bool = true
     @Published public var autoSkipIntro: Bool = false
 
-    @Published public var danmakuAPIURL: String = ""
+    @Published public var danmakuAPIURL: String = DanmakuService.defaultPublicAPIBase
     @Published public var danmakuStyle: DanmakuStyle = DanmakuStyle()
     @Published public var danmakuSeasonPicks: [String: DanmakuSeasonPick] = [:]
+    private var hasMigratedDefaultDanmaku: Bool = false
 
     /// Preferred audio & subtitle languages carried over automatically across episodes.
     @Published public var preferredAudioLanguage: String?
@@ -258,6 +259,7 @@ public final class AppState: ObservableObject {
             let subtitlesDisabled: Bool?
             let searchHistory: [String]?
             let appearanceMode: AppAppearanceMode?
+            let hasMigratedDefaultDanmaku: Bool?
         }
 
         let model = Persisted(
@@ -274,7 +276,8 @@ public final class AppState: ObservableObject {
             preferredSubtitleLanguage: preferredSubtitleLanguage,
             subtitlesDisabled: subtitlesDisabled,
             searchHistory: searchHistory,
-            appearanceMode: appearanceMode
+            appearanceMode: appearanceMode,
+            hasMigratedDefaultDanmaku: true
         )
         if let data = try? JSONEncoder().encode(model) {
             UserDefaults.standard.set(data, forKey: defaultsKey)
@@ -300,6 +303,7 @@ public final class AppState: ObservableObject {
             let subtitlesDisabled: Bool?
             let searchHistory: [String]?
             let appearanceMode: AppAppearanceMode?
+            let hasMigratedDefaultDanmaku: Bool?
         }
 
         guard let data = UserDefaults.standard.data(forKey: defaultsKey),
@@ -312,7 +316,13 @@ public final class AppState: ObservableObject {
         self.videoCacheLimitGB = model.videoCacheLimitGB
         self.preferLocalCacheProxy = model.preferLocalCacheProxy
         self.autoSkipIntro = model.autoSkipIntro
-        self.danmakuAPIURL = model.danmakuAPIURL
+        self.hasMigratedDefaultDanmaku = model.hasMigratedDefaultDanmaku ?? false
+        if !self.hasMigratedDefaultDanmaku && model.danmakuAPIURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            self.danmakuAPIURL = DanmakuService.defaultPublicAPIBase
+            self.hasMigratedDefaultDanmaku = true
+        } else {
+            self.danmakuAPIURL = model.danmakuAPIURL
+        }
         self.danmakuStyle = model.danmakuStyle
         self.danmakuSeasonPicks = model.danmakuSeasonPicks
         self.preferredAudioLanguage = model.preferredAudioLanguage

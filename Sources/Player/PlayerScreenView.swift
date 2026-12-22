@@ -42,6 +42,9 @@ public struct PlayerScreenView: View {
     @State private var showDanmakuMatchSheet: Bool = false
 
     @State private var gestureHint: String?
+    @State private var meterHUD: PlayerMeterHUD?
+    @State private var brightnessValue: Double = Double(UIScreen.main.brightness)
+    @State private var volumeValue: Double = Double(AVAudioSession.sharedInstance().outputVolume)
     @State private var seekDragStart: Double?
     @State private var volumeAdjuster = SystemVolumeAdjuster()
     @State private var autoHideTask: Task<Void, Never>?
@@ -56,8 +59,15 @@ public struct PlayerScreenView: View {
 
     private enum SidePanelTab: String, CaseIterable {
         case episodes = "选集"
-        case tracks = "音轨字幕"
+        case tracks = "音轨"
+        case display = "画面"
         case danmaku = "弹幕"
+    }
+
+    private struct PlayerMeterHUD: Equatable {
+        let icon: String
+        let title: String
+        let value: Double // 0...1
     }
 
     public init(request: PlaybackRequest) {
@@ -105,13 +115,36 @@ public struct PlayerScreenView: View {
                     .background(.ultraThinMaterial, in: Circle())
             }
 
-            if let hint = gestureHint {
+            if let meter = meterHUD {
+                VStack(spacing: 10) {
+                    Image(systemName: meter.icon)
+                        .font(.title2.weight(.semibold))
+                        .foregroundStyle(.white)
+                    Text("\(meter.title) \(Int(round(meter.value * 100)))%")
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.white)
+                    GeometryReader { g in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.white.opacity(0.25))
+                            Capsule()
+                                .fill(AppTheme.accent)
+                                .frame(width: max(4, g.size.width * min(1, max(0, meter.value))))
+                        }
+                    }
+                    .frame(width: 120, height: 6)
+                }
+                .padding(.horizontal, 22)
+                .padding(.vertical, 16)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .allowsHitTesting(false)
+            } else if let hint = gestureHint {
                 Text(hint)
                     .font(.headline.monospacedDigit())
                     .foregroundStyle(.white)
                     .padding(.horizontal, 18)
                     .padding(.vertical, 10)
                     .background(.ultraThinMaterial, in: Capsule())
+                    .allowsHitTesting(false)
             }
 
             // Intro skip floating capsule
@@ -188,8 +221,14 @@ public struct PlayerScreenView: View {
         ))
         .onChange(of: scenePhase) { phase in
             if phase == .background {
+                UIApplication.shared.isIdleTimerDisabled = false
                 Task { await reportProgress(force: true) }
+            } else if phase == .active {
+                UIApplication.shared.isIdleTimerDisabled = controller.isPlaying
             }
+        }
+        .onChange(of: controller.isPlaying) { playing in
+            UIApplication.shared.isIdleTimerDisabled = playing
         }
         .onChange(of: controller.currentTime) { newTime in
             if appState.autoSkipIntro, !hasAutoSkippedIntro,
@@ -199,10 +238,16 @@ public struct PlayerScreenView: View {
                 appState.showToast("已自动跳过片头")
             }
         }
+        .onAppear {
+            UIApplication.shared.isIdleTimerDisabled = true
+            brightnessValue = Double(UIScreen.main.brightness)
+            volumeValue = Double(volumeAdjuster.currentVolume())
+        }
         .task(id: currentItem.id) {
             await startPlayback(for: currentItem)
         }
         .onDisappear {
+            UIApplication.shared.isIdleTimerDisabled = false
             cleanupPlayback()
         }
         .sheet(isPresented: $showDanmakuMatchSheet) {
@@ -226,99 +271,100 @@ public struct PlayerScreenView: View {
         }
     }
 
-    // MARK: - Gesture Layer (3-zone double-tap, real volume/brightness, seek, 2x hold, pinch aspect)
+    // MARK: - Native UIKit Gesture Layer
+    // Guarantees: single tap NEVER triggers 2x speed, long-press requires 0.5s still hold,
+    // double-tap handles 3-zone seek/pause cleanly, vertical drags smoothly adjust brightness & volume.
 
     private var gestureCaptureLayer: some View {
-        GeometryReader { geo in
-            Color.clear
-                .contentShape(Rectangle())
-                .gesture(
-                    SpatialTapGesture(count: 2)
-                        .onEnded { value in
-                            guard !isLocked else { return }
-                            let ratio = value.location.x / max(1, geo.size.width)
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            if ratio < 0.30 {
-                                seek(by: -10)
-                                showTransientHint("快退 10 秒")
-                            } else if ratio > 0.70 {
-                                seek(by: 10)
-                                showTransientHint("快进 10 秒")
-                            } else {
-                                togglePlayPause()
-                            }
-                        }
-                )
-                .onTapGesture(count: 1) {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        showControls.toggle()
-                    }
-                    if showControls { scheduleAutoHideControls() }
+        PlayerGestureOverlay(
+            isLocked: isLocked,
+            onSingleTap: {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    showControls.toggle()
                 }
-                .onLongPressGesture(minimumDuration: 0.4, pressing: { pressing in
-                    guard !isLocked else { return }
-                    if pressing {
-                        isBoostSpeed = true
-                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                        controller.setRate(2.0, temporary: true)
-                        gestureHint = "2.0x 倍速播放中"
-                    } else if isBoostSpeed {
-                        isBoostSpeed = false
-                        controller.setRate(controller.playbackRate, temporary: true)
-                        gestureHint = nil
-                    }
-                }, perform: {})
-                .gesture(
-                    MagnificationGesture()
-                        .onEnded { magnification in
-                            guard !isLocked else { return }
-                            let wantFill = magnification > 1.08
-                            let wantFit = magnification < 0.92
-                            if wantFill && !controller.isAspectFill {
-                                controller.setAspectFill(true)
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                showTransientHint("画面：铺满全屏")
-                            } else if wantFit && controller.isAspectFill {
-                                controller.setAspectFill(false)
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                showTransientHint("画面：原始比例")
-                            }
-                        }
-                )
-                .gesture(
-                    DragGesture(minimumDistance: 16)
-                        .onChanged { value in
-                            guard !isLocked else { return }
-                            let dx = value.translation.width
-                            let dy = value.translation.height
-                            if abs(dx) > abs(dy) {
-                                if seekDragStart == nil { seekDragStart = controller.currentTime }
-                                let delta = Double(dx / geo.size.width) * 180.0
-                                let target = max(0, min(controller.duration, (seekDragStart ?? controller.currentTime) + delta))
-                                let sign = delta >= 0 ? "+" : ""
-                                gestureHint = "\(EmbyFormatter.clock(seconds: target)) (\(sign)\(Int(delta))s)"
-                            } else {
-                                let step = Float(-dy / max(1, geo.size.height) * 0.04)
-                                if value.startLocation.x < geo.size.width / 2 {
-                                    let next = max(0.05, min(1.0, UIScreen.main.brightness + CGFloat(step)))
-                                    UIScreen.main.brightness = next
-                                    gestureHint = "亮度 \(Int(next * 100))%"
-                                } else {
-                                    let pct = volumeAdjuster.adjust(by: step)
-                                    gestureHint = "音量 \(pct)%"
-                                }
-                            }
-                        }
-                        .onEnded { value in
-                            if let base = seekDragStart {
-                                let delta = Double(value.translation.width / geo.size.width) * 180.0
-                                controller.seek(to: base + delta)
-                            }
-                            seekDragStart = nil
-                            gestureHint = nil
-                        }
-                )
-        }
+                if showControls { scheduleAutoHideControls() }
+            },
+            onDoubleTap: { normalizedX in
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                if normalizedX < 0.30 {
+                    seek(by: -10)
+                    showTransientHint("快退 10 秒")
+                } else if normalizedX > 0.70 {
+                    seek(by: 10)
+                    showTransientHint("快进 10 秒")
+                } else {
+                    togglePlayPause()
+                }
+            },
+            onLongPressChanged: { active in
+                if active {
+                    guard !isBoostSpeed else { return }
+                    isBoostSpeed = true
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    controller.setRate(2.0, temporary: true)
+                    gestureHint = "2.0x 倍速播放中"
+                } else if isBoostSpeed {
+                    isBoostSpeed = false
+                    controller.setRate(controller.playbackRate, temporary: true)
+                    gestureHint = nil
+                }
+            },
+            onHorizontalPanChanged: { ratioDelta in
+                if seekDragStart == nil { seekDragStart = controller.currentTime }
+                let delta = Double(ratioDelta) * 180.0
+                let target = max(0, min(controller.duration, (seekDragStart ?? controller.currentTime) + delta))
+                let sign = delta >= 0 ? "+" : ""
+                meterHUD = nil
+                gestureHint = "\(EmbyFormatter.clock(seconds: target)) (\(sign)\(Int(delta))s)"
+            },
+            onHorizontalPanEnded: { ratioDelta in
+                if let base = seekDragStart {
+                    let delta = Double(ratioDelta) * 180.0
+                    controller.seek(to: base + delta)
+                }
+                seekDragStart = nil
+                gestureHint = nil
+            },
+            onVerticalPanChanged: { isLeftSide, deltaRatio in
+                if isLeftSide {
+                    let next = max(0.05, min(1.0, Double(UIScreen.main.brightness) + Double(deltaRatio)))
+                    UIScreen.main.brightness = CGFloat(next)
+                    brightnessValue = next
+                    meterHUD = PlayerMeterHUD(
+                        icon: next < 0.35 ? "sun.min.fill" : "sun.max.fill",
+                        title: "亮度",
+                        value: next
+                    )
+                } else {
+                    let next = volumeAdjuster.adjust(by: Float(deltaRatio))
+                    volumeValue = Double(next)
+                    meterHUD = PlayerMeterHUD(
+                        icon: next <= 0.01 ? "speaker.slash.fill" : (next < 0.5 ? "speaker.wave.1.fill" : "speaker.wave.2.fill"),
+                        title: "音量",
+                        value: Double(next)
+                    )
+                }
+            },
+            onVerticalPanEnded: {
+                let currentMeter = meterHUD
+                Task {
+                    try? await Task.sleep(nanoseconds: 550_000_000)
+                    if meterHUD == currentMeter { meterHUD = nil }
+                }
+            },
+            onPinchEnded: { scale in
+                if scale > 1.12 && controller.aspectMode != .stretch {
+                    controller.setAspectMode(.stretch)
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    showTransientHint("画面：铺满屏幕")
+                } else if scale < 0.88 && controller.aspectMode != .fit {
+                    controller.setAspectMode(.fit)
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    showTransientHint("画面：原始比例")
+                }
+            }
+        )
+        .ignoresSafeArea()
     }
 
     private func showTransientHint(_ text: String) {
@@ -362,6 +408,14 @@ public struct PlayerScreenView: View {
                         .foregroundStyle(.white)
                         .lineLimit(1)
                     HStack(spacing: 6) {
+                        if let decoded = controller.decodedVideoSummary {
+                            Text(decoded)
+                                .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(.white.opacity(0.95))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(AppTheme.accent.opacity(0.45), in: Capsule())
+                        }
                         if let source = activeMediaSource {
                             ForEach(source.specBadges.prefix(3), id: \.self) { badge in
                                 Button {
@@ -401,14 +455,31 @@ public struct PlayerScreenView: View {
                     }
                 }
 
-                Button {
-                    controller.setAspectFill(!controller.isAspectFill)
+                Menu {
+                    ForEach(VideoAspectMode.allCases) { mode in
+                        Button {
+                            controller.setAspectMode(mode)
+                            showTransientHint("画面：\(mode.rawValue)")
+                        } label: {
+                            if controller.aspectMode == mode {
+                                Label(mode.rawValue, systemImage: "checkmark")
+                            } else {
+                                Label(mode.rawValue, systemImage: mode.systemImage)
+                            }
+                        }
+                    }
                 } label: {
-                    Image(systemName: controller.isAspectFill ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                        .foregroundStyle(.white)
-                        .padding(10)
-                        .background(.ultraThinMaterial, in: Circle())
+                    HStack(spacing: 4) {
+                        Image(systemName: controller.aspectMode.systemImage)
+                        Text(controller.aspectMode.rawValue)
+                            .font(.caption.weight(.semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(.ultraThinMaterial, in: Capsule())
                 }
+                .accessibilityIdentifier("player_aspect_menu")
 
                 if controller.isPiPAvailable {
                     Button { controller.startPiPIfAvailable() } label: {
@@ -531,6 +602,21 @@ public struct PlayerScreenView: View {
                             .padding(.vertical, 6)
                             .background(.ultraThinMaterial, in: Capsule())
                     }
+
+                    Button {
+                        brightnessValue = Double(UIScreen.main.brightness)
+                        volumeValue = Double(volumeAdjuster.currentVolume())
+                        sidePanelTab = .display
+                        withAnimation { showSidePanel = true }
+                    } label: {
+                        Label("画面/音量", systemImage: "slider.horizontal.3")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(.ultraThinMaterial, in: Capsule())
+                    }
+                    .accessibilityIdentifier("player_display_button")
 
                     Button {
                         sidePanelTab = .tracks
@@ -677,6 +763,93 @@ public struct PlayerScreenView: View {
                             }
                         }
 
+                    case .display:
+                        VStack(alignment: .leading, spacing: 16) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    Label("屏幕亮度", systemImage: "sun.max.fill")
+                                        .font(.subheadline.weight(.semibold))
+                                    Spacer()
+                                    Text("\(Int(round(brightnessValue * 100)))%")
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                                Slider(
+                                    value: Binding(
+                                        get: { brightnessValue },
+                                        set: { val in
+                                            brightnessValue = val
+                                            UIScreen.main.brightness = CGFloat(val)
+                                        }
+                                    ),
+                                    in: 0.05...1.0
+                                )
+                                .tint(AppTheme.accent)
+                            }
+                            .padding(12)
+                            .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
+
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    Label("媒体音量", systemImage: "speaker.wave.2.fill")
+                                        .font(.subheadline.weight(.semibold))
+                                    Spacer()
+                                    Text("\(Int(round(volumeValue * 100)))%")
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                                Slider(
+                                    value: Binding(
+                                        get: { volumeValue },
+                                        set: { val in
+                                            volumeValue = val
+                                            volumeAdjuster.setVolume(Float(val))
+                                        }
+                                    ),
+                                    in: 0.0...1.0
+                                )
+                                .tint(AppTheme.accent)
+                            }
+                            .padding(12)
+                            .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
+
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text("画面填充比例").font(.subheadline.weight(.semibold))
+                                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                                    ForEach(VideoAspectMode.allCases) { mode in
+                                        let active = controller.aspectMode == mode
+                                        Button {
+                                            controller.setAspectMode(mode)
+                                        } label: {
+                                            Label(mode.rawValue, systemImage: mode.systemImage)
+                                                .font(.caption.weight(.semibold))
+                                                .frame(maxWidth: .infinity)
+                                                .padding(.vertical, 10)
+                                                .foregroundStyle(active ? .white : .white.opacity(0.85))
+                                                .background(active ? AppTheme.accent : Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                                Text("提示：铺满屏幕可消除黑边且不裁切画面；等比裁满会按原比例放大填满。")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("当前解码信息").font(.caption).foregroundStyle(.secondary)
+                                Text(controller.decodedVideoSummary ?? (statusBanner ?? "等待起播"))
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.white.opacity(0.9))
+                                Text("手势提示：左半屏上下滑调亮度 · 右半屏上下滑调音量 · 长按 0.5 秒 2 倍速")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(12)
+                            .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
+                        }
+                        .foregroundStyle(.white)
+
                     case .danmaku:
                         VStack(alignment: .leading, spacing: 12) {
                             HStack {
@@ -788,7 +961,9 @@ public struct PlayerScreenView: View {
 
         do {
             let info = try await appState.client.fetchPlaybackInfo(profile: server, token: token, itemId: item.id)
-            guard let source = info.mediaSources.first(where: { $0.id == request.preferredMediaSourceId }) ?? info.mediaSources.first else {
+            guard let source = info.mediaSources.first(where: { $0.id == request.preferredMediaSourceId })
+                ?? MediaSource.bestQuality(in: info.mediaSources)
+                ?? info.mediaSources.first else {
                 errorMessage = "未找到可播放的媒体源"
                 return
             }
@@ -1005,24 +1180,46 @@ public struct PlayerScreenView: View {
                 }
             }
 
-            // 2. Fallback to automatic title match
-            let keyword = item.seriesName ?? item.name
-            let results = try await appState.danmakuService.searchAnime(apiBase: api, keyword: keyword)
-            guard let firstAnime = results.first else {
+            // 2. Fallback to automatic title match (strip noisy tags like "(4K HDR 收藏版)")
+            let rawKeyword = item.seriesName ?? item.name
+            let cleanKeyword = DanmakuSeasonMatcher.cleanTitleForSearch(rawKeyword)
+            var results = try await appState.danmakuService.searchAnime(apiBase: api, keyword: cleanKeyword)
+            if results.isEmpty, cleanKeyword != rawKeyword {
+                results = try await appState.danmakuService.searchAnime(apiBase: api, keyword: rawKeyword)
+            }
+            if results.isEmpty, let orig = item.originalTitle, !orig.isEmpty {
+                results = try await appState.danmakuService.searchAnime(apiBase: api, keyword: DanmakuSeasonMatcher.cleanTitleForSearch(orig))
+            }
+            guard !results.isEmpty else {
                 danmakuComments = []
                 danmakuStatusText = "未自动匹配，可点手动匹配"
                 return
             }
-            let episodes = try await appState.danmakuService.fetchEpisodes(apiBase: api, animeId: firstAnime.animeId)
+            // Try top 3 candidates in case the first is an unreleased trailer with 0 episodes
+            var matchedAnime: DanmakuAnimeSearchResult?
+            var matchedEpisodes: [DanmakuEpisodeOption] = []
+            for candidate in results.prefix(3) {
+                let eps = (try? await appState.danmakuService.fetchEpisodes(apiBase: api, animeId: candidate.animeId)) ?? []
+                if !eps.isEmpty {
+                    matchedAnime = candidate
+                    matchedEpisodes = eps
+                    break
+                }
+            }
+            guard let firstAnime = matchedAnime, !matchedEpisodes.isEmpty else {
+                danmakuComments = []
+                danmakuStatusText = "未找到正片弹幕，可点手动匹配"
+                return
+            }
             let epIdx = max(0, (item.indexNumber ?? 1) - 1)
-            guard epIdx < episodes.count else {
+            guard epIdx < matchedEpisodes.count else {
                 danmakuComments = []
                 danmakuStatusText = "集号超出，请手动匹配"
                 return
             }
-            let loaded = try await appState.danmakuService.fetchComments(apiBase: api, episodeId: episodes[epIdx].episodeId)
+            let loaded = try await appState.danmakuService.fetchComments(apiBase: api, episodeId: matchedEpisodes[epIdx].episodeId)
             danmakuComments = loaded
-            danmakuStatusText = "\(firstAnime.animeTitle) · \(loaded.count) 条"
+            danmakuStatusText = "已自动匹配：\(firstAnime.animeTitle) · \(loaded.count) 条"
         } catch {
             danmakuStatusText = "弹幕加载失败（可手动匹配）"
             await DiagnosticHub.shared.log(.warn, category: "Danmaku", "弹幕加载失败（不影响正片播放）")
@@ -1165,6 +1362,7 @@ public struct PlayerScreenView: View {
     }
 
     private func cleanupPlayback() {
+        UIApplication.shared.isIdleTimerDisabled = false
         autoHideTask?.cancel()
         reportTask?.cancel()
         telemetryTask?.cancel()
@@ -1176,19 +1374,167 @@ public struct PlayerScreenView: View {
     }
 }
 
-/// Bridges Apple's MPVolumeView UISlider so right-side vertical drag gestures control real hardware volume.
+/// Native UIKit multi-gesture layer for the video player.
+/// Strictly separates single-tap (controls), double-tap (seek/pause), 0.5s long-press (2.0x speed),
+/// axis-locked pan (seek / left brightness / right volume), and pinch (aspect mode) with zero conflicts.
+private struct PlayerGestureOverlay: UIViewRepresentable {
+    let isLocked: Bool
+    let onSingleTap: () -> Void
+    let onDoubleTap: (CGFloat) -> Void
+    let onLongPressChanged: (Bool) -> Void
+    let onHorizontalPanChanged: (CGFloat) -> Void
+    let onHorizontalPanEnded: (CGFloat) -> Void
+    let onVerticalPanChanged: (Bool, CGFloat) -> Void
+    let onVerticalPanEnded: () -> Void
+    let onPinchEnded: (CGFloat) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.backgroundColor = .clear
+        view.isMultipleTouchEnabled = true
+
+        let doubleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleDoubleTap(_:)))
+        doubleTap.numberOfTapsRequired = 2
+
+        let singleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleSingleTap(_:)))
+        singleTap.numberOfTapsRequired = 1
+        singleTap.require(toFail: doubleTap)
+
+        let longPress = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleLongPress(_:)))
+        longPress.minimumPressDuration = 0.5
+        longPress.allowableMovement = 18
+
+        let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePan(_:)))
+        pan.maximumNumberOfTouches = 1
+
+        let pinch = UIPinchGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePinch(_:)))
+
+        view.addGestureRecognizer(doubleTap)
+        view.addGestureRecognizer(singleTap)
+        view.addGestureRecognizer(longPress)
+        view.addGestureRecognizer(pan)
+        view.addGestureRecognizer(pinch)
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.parent = self
+    }
+
+    final class Coordinator: NSObject {
+        enum PanAxis { case undecided, horizontal, verticalLeft, verticalRight }
+        var parent: PlayerGestureOverlay
+        private var panAxis: PanAxis = .undecided
+        private var lastPanY: CGFloat = 0
+
+        init(parent: PlayerGestureOverlay) {
+            self.parent = parent
+        }
+
+        @objc func handleSingleTap(_ gr: UITapGestureRecognizer) {
+            parent.onSingleTap()
+        }
+
+        @objc func handleDoubleTap(_ gr: UITapGestureRecognizer) {
+            guard !parent.isLocked, let view = gr.view else { return }
+            let x = gr.location(in: view).x
+            parent.onDoubleTap(x / max(1, view.bounds.width))
+        }
+
+        @objc func handleLongPress(_ gr: UILongPressGestureRecognizer) {
+            guard !parent.isLocked else { return }
+            switch gr.state {
+            case .began:
+                parent.onLongPressChanged(true)
+            case .ended, .cancelled, .failed:
+                parent.onLongPressChanged(false)
+            default:
+                break
+            }
+        }
+
+        @objc func handlePan(_ gr: UIPanGestureRecognizer) {
+            guard !parent.isLocked, let view = gr.view else { return }
+            let translation = gr.translation(in: view)
+            let width = max(1, view.bounds.width)
+            let height = max(1, view.bounds.height)
+
+            switch gr.state {
+            case .began:
+                panAxis = .undecided
+                lastPanY = 0
+            case .changed:
+                if panAxis == .undecided {
+                    if hypot(translation.x, translation.y) < 12 { return }
+                    if abs(translation.x) > abs(translation.y) {
+                        panAxis = .horizontal
+                    } else {
+                        let startX = gr.location(in: view).x - translation.x
+                        panAxis = startX < width / 2 ? .verticalLeft : .verticalRight
+                        lastPanY = translation.y
+                    }
+                }
+                switch panAxis {
+                case .horizontal:
+                    parent.onHorizontalPanChanged(translation.x / width)
+                case .verticalLeft:
+                    let dy = translation.y - lastPanY
+                    lastPanY = translation.y
+                    parent.onVerticalPanChanged(true, -dy / (height * 0.65))
+                case .verticalRight:
+                    let dy = translation.y - lastPanY
+                    lastPanY = translation.y
+                    parent.onVerticalPanChanged(false, -dy / (height * 0.65))
+                case .undecided:
+                    break
+                }
+            case .ended, .cancelled, .failed:
+                switch panAxis {
+                case .horizontal:
+                    parent.onHorizontalPanEnded(translation.x / width)
+                case .verticalLeft, .verticalRight:
+                    parent.onVerticalPanEnded()
+                case .undecided:
+                    break
+                }
+                panAxis = .undecided
+            default:
+                break
+            }
+        }
+
+        @objc func handlePinch(_ gr: UIPinchGestureRecognizer) {
+            guard !parent.isLocked else { return }
+            if gr.state == .ended {
+                parent.onPinchEnded(gr.scale)
+            }
+        }
+    }
+}
+
+/// Bridges Apple's MPVolumeView UISlider so right-side vertical drag gestures & drawer sliders control real hardware volume.
 @MainActor
 private final class SystemVolumeAdjuster {
     weak var slider: UISlider?
 
-    func adjust(by delta: Float) -> Int {
-        guard let slider else {
-            return Int(AVAudioSession.sharedInstance().outputVolume * 100)
-        }
-        let next = max(0.0, min(1.0, slider.value + delta))
-        slider.setValue(next, animated: false)
+    func currentVolume() -> Float {
+        if let slider { return slider.value }
+        return AVAudioSession.sharedInstance().outputVolume
+    }
+
+    func setVolume(_ value: Float) {
+        let clamped = max(0.0, min(1.0, value))
+        guard let slider else { return }
+        slider.setValue(clamped, animated: false)
         slider.sendActions(for: .touchUpInside)
-        return Int(round(next * 100))
+    }
+
+    func adjust(by delta: Float) -> Float {
+        let next = max(0.0, min(1.0, currentVolume() + delta))
+        setVolume(next)
+        return next
     }
 }
 

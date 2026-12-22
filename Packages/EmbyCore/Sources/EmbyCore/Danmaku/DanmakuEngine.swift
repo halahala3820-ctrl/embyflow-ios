@@ -125,6 +125,28 @@ public enum DanmakuSeasonMatcher {
         return idx
     }
 
+    /// Strips noisy edition/quality/year suffixes from Emby titles before auto-matching DanDanPlay.
+    /// Example: "星际穿越 (4K HDR 收藏版)" -> "星际穿越"
+    public static func cleanTitleForSearch(_ raw: String) -> String {
+        var title = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Drop bracketed metadata such as "(2024)", "（4K HDR）", "[1080P]", "【收藏版】"
+        let patterns = [
+            "\\([^)]*\\)", "（[^）]*）", "\\[[^\\]]*\\]", "【[^】]*】",
+            "(?i)\\b(2160p|1080p|720p|4k|uhd|hdr10|hdr|dovi|dolby\\s*vision|remux|bluray|web-dl)\\b",
+            "(收藏版|典藏版|未删减版|导演剪辑版|加长版|高码版|洗版|国粤双语|中英双字)"
+        ]
+        for pattern in patterns {
+            if let regex = try? NSRegularExpression(pattern: pattern) {
+                let range = NSRange(title.startIndex..., in: title)
+                title = regex.stringByReplacingMatches(in: title, range: range, withTemplate: "")
+            }
+        }
+        let cleaned = title
+            .replacingOccurrences(of: "  ", with: " ")
+            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "-·.:：")))
+        return cleaned.isEmpty ? raw.trimmingCharacters(in: .whitespacesAndNewlines) : cleaned
+    }
+
     /// Splits user-entered blocked words separated by newlines, English commas, or Chinese commas.
     public static func parseBlockedWords(_ raw: String) -> [String] {
         let separators = CharacterSet(charactersIn: "\n\r,，;；")
@@ -170,6 +192,47 @@ public enum DanmakuProcessor {
             result.append(DanmakuComment(id: id, time: time, mode: mode, colorRGB: color, text: text))
         }
         return result.sorted { $0.time < $1.time }
+    }
+
+    /// Parses standard Bilibili XML danmaku (`<d p="time,mode,fontSize,colorRGB,...">text</d>`).
+    public static func parseBilibiliXML(from data: Data) -> [DanmakuComment] {
+        guard let xml = String(data: data, encoding: .utf8), !xml.isEmpty else { return [] }
+        guard let regex = try? NSRegularExpression(pattern: "<d\\s+p=\"([^\"]+)\">([^<]*)</d>", options: []) else {
+            return []
+        }
+        let nsXML = xml as NSString
+        let matches = regex.matches(in: xml, range: NSRange(location: 0, length: nsXML.length))
+        var result: [DanmakuComment] = []
+        result.reserveCapacity(matches.count)
+
+        for (idx, match) in matches.enumerated() {
+            guard match.numberOfRanges >= 3 else { continue }
+            let pAttr = nsXML.substring(with: match.range(at: 1))
+            let rawText = nsXML.substring(with: match.range(at: 2))
+            let parts = pAttr.split(separator: ",")
+            guard parts.count >= 4,
+                  let time = Double(parts[0]),
+                  let rawMode = Int(parts[1]),
+                  let color = UInt32(parts[3]) else { continue }
+
+            let text = unescapeXML(rawText).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { continue }
+            let mode = DanmakuMode(rawValue: rawMode) ?? .scroll
+            let cid = parts.count >= 8 ? String(parts[7]) : "\(Int(time * 100))-\(idx)"
+            result.append(DanmakuComment(id: cid, time: time, mode: mode, colorRGB: color, text: text))
+        }
+        return result.sorted { $0.time < $1.time }
+    }
+
+    private static func unescapeXML(_ s: String) -> String {
+        guard s.contains("&") else { return s }
+        return s
+            .replacingOccurrences(of: "&amp;", with: "&")
+            .replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&apos;", with: "'")
+            .replacingOccurrences(of: "&#39;", with: "'")
     }
 
     /// Filters comments by style toggles & blocked keywords, and merges nearby identical comments.
@@ -268,8 +331,13 @@ public struct DanmakuLaneScheduler: Sendable {
     }
 }
 
-/// Network client & 24h file cache for `/api/v2` danmaku endpoints.
+/// Network client & 24h file cache supporting BOTH:
+/// 1. Built-in zero-config China-direct auto-danmaku engine (`builtin://bilibili`) — works immediately with no VPN/AppId.
+/// 2. Any custom DanDanPlay `/api/v2` compatible server (e.g. self-hosted `danmu_api`).
 public actor DanmakuService {
+    /// Default built-in zero-config auto-danmaku source (direct China access, zero AppId required).
+    public static let defaultPublicAPIBase = "builtin://bilibili"
+
     private let cacheDirectory: URL
     private let transport: HTTPTransport
     private let freshTTL: TimeInterval
@@ -286,8 +354,27 @@ public actor DanmakuService {
         try? FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
     }
 
+    private func isBuiltinSource(_ apiBase: String) -> Bool {
+        apiBase.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == Self.defaultPublicAPIBase
+    }
+
+    private func bilibiliRequest(url: URL) -> URLRequest {
+        var req = URLRequest(url: url)
+        req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15", forHTTPHeaderField: "User-Agent")
+        req.setValue("https://www.bilibili.com/", forHTTPHeaderField: "Referer")
+        req.setValue("buvid3=embyflow-ios-guest-0001infoc", forHTTPHeaderField: "Cookie")
+        return req
+    }
+
     public func searchAnime(apiBase: String, keyword: String) async throws -> [DanmakuAnimeSearchResult] {
-        guard let url = buildURL(apiBase: apiBase, path: "/search/anime", query: [("keyword", keyword)]) else {
+        let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+
+        if isBuiltinSource(apiBase) {
+            return await searchBilibiliPGC(keyword: trimmed)
+        }
+
+        guard let url = buildURL(apiBase: apiBase, path: "/search/anime", query: [("keyword", trimmed)]) else {
             return []
         }
         let (data, _) = try await transport.send(URLRequest(url: url))
@@ -296,6 +383,10 @@ public actor DanmakuService {
     }
 
     public func fetchEpisodes(apiBase: String, animeId: Int) async throws -> [DanmakuEpisodeOption] {
+        if isBuiltinSource(apiBase) {
+            return try await fetchBilibiliSeasonEpisodes(seasonId: animeId)
+        }
+
         guard let url = buildURL(apiBase: apiBase, path: "/bangumi/\(animeId)") else { return [] }
         let (data, _) = try await transport.send(URLRequest(url: url))
         struct Resp: Decodable {
@@ -306,37 +397,143 @@ public actor DanmakuService {
     }
 
     public func fetchComments(apiBase: String, episodeId: Int) async throws -> [DanmakuComment] {
-        let cacheFile = cacheDirectory.appendingPathComponent("ep_\(episodeId).json")
+        let builtin = isBuiltinSource(apiBase)
+        let cacheExt = builtin ? "xml" : "json"
+        let cacheFile = cacheDirectory.appendingPathComponent("ep_\(episodeId).\(cacheExt)")
         if let attrs = try? FileManager.default.attributesOfItem(atPath: cacheFile.path),
            let modDate = attrs[.modificationDate] as? Date,
            Date().timeIntervalSince(modDate) < freshTTL,
            let cached = try? Data(contentsOf: cacheFile) {
-            return DanmakuProcessor.parseAPIComments(from: cached)
+            return builtin ? DanmakuProcessor.parseBilibiliXML(from: cached) : DanmakuProcessor.parseAPIComments(from: cached)
         }
 
-        guard let url = buildURL(apiBase: apiBase, path: "/comment/\(episodeId)", query: [("withRelated", "true"), ("chConvert", "1")]) else {
-            return []
+        let req: URLRequest
+        if builtin {
+            guard let url = URL(string: "https://comment.bilibili.com/\(episodeId).xml") else { return [] }
+            req = bilibiliRequest(url: url)
+        } else {
+            guard let url = buildURL(apiBase: apiBase, path: "/comment/\(episodeId)", query: [("withRelated", "true"), ("chConvert", "1")]) else {
+                return []
+            }
+            req = URLRequest(url: url)
         }
 
         do {
-            let (data, http) = try await transport.send(URLRequest(url: url))
+            let (data, http) = try await transport.send(req)
             if (200...299).contains(http.statusCode) {
                 try? data.write(to: cacheFile, options: .atomic)
                 pruneStaleCache()
-                return DanmakuProcessor.parseAPIComments(from: data)
+                return builtin ? DanmakuProcessor.parseBilibiliXML(from: data) : DanmakuProcessor.parseAPIComments(from: data)
             }
         } catch {
             // Fall back to stale cache if API is temporarily unreachable
             if let stale = try? Data(contentsOf: cacheFile) {
-                return DanmakuProcessor.parseAPIComments(from: stale)
+                return builtin ? DanmakuProcessor.parseBilibiliXML(from: stale) : DanmakuProcessor.parseAPIComments(from: stale)
             }
             throw error
         }
 
         if let stale = try? Data(contentsOf: cacheFile) {
-            return DanmakuProcessor.parseAPIComments(from: stale)
+            return builtin ? DanmakuProcessor.parseBilibiliXML(from: stale) : DanmakuProcessor.parseAPIComments(from: stale)
         }
         return []
+    }
+
+    // MARK: - Built-in Bilibili PGC / Movie / Drama / Anime Auto-Matcher
+
+    private func searchBilibiliPGC(keyword: String) async -> [DanmakuAnimeSearchResult] {
+        struct BiliSearchResp: Decodable {
+            struct DataBox: Decodable {
+                struct Entry: Decodable {
+                    let season_id: Int?
+                    let title: String?
+                    let media_type: Int?
+                    let season_type_name: String?
+                    let eps: [EpStub]?
+                }
+                struct EpStub: Decodable { let id: Int? }
+                let result: [Entry]?
+            }
+            let data: DataBox?
+        }
+
+        var collected: [(score: Int, result: DanmakuAnimeSearchResult)] = []
+        var seenSeasonIds = Set<Int>()
+        let normQ = SearchQueryNormalizer.normalize(keyword)
+
+        for searchType in ["media_ft", "media_bangumi"] {
+            var comp = URLComponents(string: "https://api.bilibili.com/x/web-interface/search/type")
+            comp?.queryItems = [
+                URLQueryItem(name: "search_type", value: searchType),
+                URLQueryItem(name: "keyword", value: keyword)
+            ]
+            guard let url = comp?.url,
+                  let (data, http) = try? await transport.send(bilibiliRequest(url: url)),
+                  (200...299).contains(http.statusCode),
+                  let parsed = try? JSONDecoder().decode(BiliSearchResp.self, from: data),
+                  let entries = parsed.data?.result else {
+                continue
+            }
+
+            for entry in entries {
+                guard let seasonId = entry.season_id, seasonId > 0, seenSeasonIds.insert(seasonId).inserted else { continue }
+                let cleanTitle = Self.stripHTMLTags(entry.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !cleanTitle.isEmpty else { continue }
+                let normTitle = SearchQueryNormalizer.normalize(cleanTitle)
+                var score = 100
+                if normTitle == normQ { score = 1000 }
+                else if normTitle.hasPrefix(normQ) { score = 800 }
+                else if normTitle.contains(normQ) { score = 600 }
+                // Strongly prefer entries that already have released episodes
+                if (entry.eps?.count ?? 0) > 0 { score += 250 }
+                let item = DanmakuAnimeSearchResult(
+                    animeId: seasonId,
+                    animeTitle: cleanTitle,
+                    typeDescription: entry.season_type_name ?? (searchType == "media_bangumi" ? "番剧" : "影视")
+                )
+                collected.append((score, item))
+            }
+        }
+
+        return collected.sorted { $0.score > $1.score }.map(\.result)
+    }
+
+    private func fetchBilibiliSeasonEpisodes(seasonId: Int) async throws -> [DanmakuEpisodeOption] {
+        struct SeasonResp: Decodable {
+            struct ResultBox: Decodable {
+                struct Ep: Decodable {
+                    let cid: Int?
+                    let title: String?
+                    let long_title: String?
+                    let badge: String?
+                }
+                let episodes: [Ep]?
+            }
+            let result: ResultBox?
+        }
+
+        guard let url = URL(string: "https://api.bilibili.com/pgc/view/web/season?season_id=\(seasonId)") else {
+            return []
+        }
+        let (data, _) = try await transport.send(bilibiliRequest(url: url))
+        guard let parsed = try? JSONDecoder().decode(SeasonResp.self, from: data),
+              let eps = parsed.result?.episodes else {
+            return []
+        }
+        return eps.compactMap { ep in
+            guard let cid = ep.cid, cid > 0 else { return nil }
+            let main = [ep.title, ep.long_title]
+                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+                .joined(separator: " · ")
+            return DanmakuEpisodeOption(episodeId: cid, episodeTitle: main.isEmpty ? "正片" : main)
+        }
+    }
+
+    private static func stripHTMLTags(_ raw: String) -> String {
+        guard let regex = try? NSRegularExpression(pattern: "<[^>]+>") else { return raw }
+        let range = NSRange(raw.startIndex..., in: raw)
+        return regex.stringByReplacingMatches(in: raw, range: range, withTemplate: "")
     }
 
     public func cacheBytes() -> UInt64 {
@@ -371,14 +568,23 @@ public actor DanmakuService {
         }
     }
 
-    private func buildURL(apiBase: String, path: String, query: [(String, String)] = []) -> URL? {
+    public nonisolated static func buildEndpointURL(apiBase: String, path: String, query: [(String, String)] = []) -> URL? {
         let base = apiBase.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard !base.isEmpty else { return nil }
         let normalizedBase = base.hasSuffix("/api/v2") ? base : "\(base)/api/v2"
-        guard var comp = URLComponents(string: normalizedBase + path) else { return nil }
-        if !query.isEmpty {
-            comp.queryItems = query.map { URLQueryItem(name: $0.0, value: $0.1) }
+        let normalizedPath = path.hasPrefix("/") ? path : "/\(path)"
+        let full = normalizedBase + normalizedPath
+        if query.isEmpty {
+            return URL(string: full)
         }
-        return comp.url
+        var comp = URLComponents()
+        comp.queryItems = query.map { URLQueryItem(name: $0.0, value: $0.1) }
+        guard let encodedQuery = comp.percentEncodedQuery else { return URL(string: full) }
+        let sep = full.contains("?") ? "&" : "?"
+        return URL(string: "\(full)\(sep)\(encodedQuery)")
+    }
+
+    private func buildURL(apiBase: String, path: String, query: [(String, String)] = []) -> URL? {
+        Self.buildEndpointURL(apiBase: apiBase, path: path, query: query)
     }
 }

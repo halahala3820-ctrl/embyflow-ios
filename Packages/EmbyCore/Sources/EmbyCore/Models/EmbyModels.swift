@@ -277,6 +277,16 @@ public struct MediaSource: Codable, Identifiable, Hashable, Sendable {
         }
         return parts.joined(separator: " · ")
     }
+
+    /// Selects the highest-resolution / highest-bitrate source by default (prefers 4K over 1080p).
+    public static func bestQuality(in sources: [MediaSource]) -> MediaSource? {
+        sources.max { a, b in
+            let aw = a.videoStreams.first?.width ?? 0
+            let bw = b.videoStreams.first?.width ?? 0
+            if aw != bw { return aw < bw }
+            return (a.bitrate ?? 0) < (b.bitrate ?? 0)
+        }
+    }
 }
 
 public struct MediaItem: Codable, Identifiable, Hashable, Sendable {

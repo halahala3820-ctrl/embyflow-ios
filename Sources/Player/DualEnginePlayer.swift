@@ -9,8 +9,33 @@ import EmbyCore
 import Libmpv
 #endif
 
+/// Four Chinese-video-app standard aspect/fill modes for iPhone & iPad full-screen viewing.
+public enum VideoAspectMode: String, CaseIterable, Identifiable, Sendable {
+    case fit = "原始比例"
+    case stretch = "铺满屏幕"
+    case fill = "等比裁满"
+    case ratio16x9 = "16:9"
+
+    public var id: String { rawValue }
+
+    public var systemImage: String {
+        switch self {
+        case .fit: return "rectangle.arrowtriangle.2.inward"
+        case .stretch: return "arrow.up.left.and.arrow.down.right.rectangle"
+        case .fill: return "rectangle.arrowtriangle.2.outward"
+        case .ratio16x9: return "aspectratio"
+        }
+    }
+
+    public var next: VideoAspectMode {
+        let all = Self.allCases
+        guard let idx = all.firstIndex(of: self) else { return .fit }
+        return all[(idx + 1) % all.count]
+    }
+}
+
 /// Custom CAMetalLayer matching MPVKit's official iOS workarounds:
-/// 1. Ignores MoltenVK transient 1x1 drawableSize glitches (prevents flicker / black frame).
+/// 1. Ignores MoltenVK transient <= 1x1 drawableSize glitches (prevents black frame / flicker).
 /// 2. Sets `wantsExtendedDynamicRangeContent` strictly on the main thread for true HDR/EDR brightness.
 final class MPVMetalLayer: CAMetalLayer {
     override var drawableSize: CGSize {
@@ -37,7 +62,7 @@ final class MPVMetalLayer: CAMetalLayer {
 }
 
 /// Unified dual-engine playback controller seamlessly switching between:
-/// - `MPVKit` (`libmpv` + MoltenVK/Metal + VideoToolbox HDR/DV + libass) for 4K MKV / EAC3 / ASS / subrip
+/// - `MPVKit` (`libmpv` + MoltenVK/Metal + VideoToolbox 4K HDR/DV + libass) for 4K MKV / EAC3 / ASS / subrip
 /// - `AVPlayer` (native Apple PiP / AirPlay / ultra-low power) for native MP4 / MOV / HLS
 @MainActor
 public final class DualEngineController: ObservableObject {
@@ -56,7 +81,12 @@ public final class DualEngineController: ObservableObject {
     @Published public private(set) var duration: Double = 1
     @Published public private(set) var bufferedSeconds: Double = 0
     @Published public private(set) var playbackRate: Float = 1.0
-    @Published public private(set) var isAspectFill: Bool = false
+    @Published public private(set) var aspectMode: VideoAspectMode = .fit
+    @Published public private(set) var decodedVideoSummary: String?
+
+    public var isAspectFill: Bool {
+        aspectMode == .fill || aspectMode == .stretch
+    }
 
     public var onPlaybackEnded: (() -> Void)?
 
@@ -77,6 +107,7 @@ public final class DualEngineController: ObservableObject {
         self.currentTime = max(0, min(self.duration, currentTime))
         self.isPlaying = false
         self.isBuffering = false
+        self.decodedVideoSummary = "3840×2160 · 硬解"
     }
 
     public func load(
@@ -94,11 +125,14 @@ public final class DualEngineController: ObservableObject {
         duration = max(1, fallbackDuration)
         currentTime = max(0, startSeconds)
         isBuffering = true
+        decodedVideoSummary = nil
 
         switch engine {
         case .mpvKit:
             #if canImport(Libmpv)
             let host = ensureMPVHost()
+            isPlaying = true
+            host.setAspectMode(aspectMode)
             host.load(
                 url: url,
                 headers: headers,
@@ -166,14 +200,18 @@ public final class DualEngineController: ObservableObject {
         }
     }
 
-    public func setAspectFill(_ fill: Bool) {
-        isAspectFill = fill
+    public func setAspectMode(_ mode: VideoAspectMode) {
+        aspectMode = mode
         switch activeEngine {
         case .mpvKit:
-            mpvHost?.setAspectFill(fill)
+            mpvHost?.setAspectMode(mode)
         case .avPlayer:
-            break // handled by AVPlayerSurfaceView videoGravity binding
+            break // handled by AVPlayerSurfaceRepresentable videoGravity binding
         }
+    }
+
+    public func setAspectFill(_ fill: Bool) {
+        setAspectMode(fill ? .stretch : .fit)
     }
 
     public func selectAudioTrack(mpvId: Int?, languageCode: String?) {
@@ -231,6 +269,10 @@ public final class DualEngineController: ObservableObject {
                 }
                 if let range = self.avPlayer.currentItem?.loadedTimeRanges.first?.timeRangeValue {
                     self.bufferedSeconds = max(0, (range.start.seconds + range.duration.seconds) - self.currentTime)
+                }
+                let size = self.avPlayer.currentItem?.presentationSize ?? .zero
+                if size.width > 0 && size.height > 0 && self.decodedVideoSummary == nil {
+                    self.decodedVideoSummary = "\(Int(size.width))×\(Int(size.height)) · 原生硬解"
                 }
                 self.isPlaying = self.avPlayer.timeControlStatus == .playing
                 self.isBuffering = self.avPlayer.timeControlStatus == .waitingToPlayAtSpecifiedRate
@@ -295,6 +337,7 @@ public final class DualEngineController: ObservableObject {
                 case .paused(let p): self.isPlaying = !p
                 case .buffering(let b): self.isBuffering = b
                 case .cacheDuration(let c): self.bufferedSeconds = max(0, c)
+                case .videoStats(let summary): self.decodedVideoSummary = summary
                 case .eof:
                     self.isPlaying = false
                     self.onPlaybackEnded?()
@@ -314,6 +357,7 @@ fileprivate enum MPVEventUpdate: Sendable {
     case paused(Bool)
     case buffering(Bool)
     case cacheDuration(Double)
+    case videoStats(String)
     case eof
 }
 
@@ -325,12 +369,20 @@ fileprivate final class MPVEngineHost: NSObject, @unchecked Sendable {
     #if canImport(Libmpv)
     private var mpv: OpaquePointer?
     private var pendingLoad: (() -> Void)?
+    private var currentAspectMode: VideoAspectMode = .fit
     #endif
 
     init(onUpdate: @escaping @Sendable (MPVEventUpdate) -> Void) {
         self.onUpdate = onUpdate
         super.init()
-        metalLayer.contentsScale = UIScreen.main.nativeScale
+        let scale = UIScreen.main.nativeScale
+        let screenBounds = UIScreen.main.bounds
+        metalLayer.contentsScale = scale
+        metalLayer.frame = screenBounds
+        metalLayer.drawableSize = CGSize(
+            width: max(2, (screenBounds.width * scale).rounded()),
+            height: max(2, (screenBounds.height * scale).rounded())
+        )
         metalLayer.framebufferOnly = true
         metalLayer.backgroundColor = UIColor.black.cgColor
 
@@ -355,19 +407,29 @@ fileprivate final class MPVEngineHost: NSObject, @unchecked Sendable {
             mpv_set_option_string(handle, "gpu-api", "vulkan")
             mpv_set_option_string(handle, "gpu-context", "moltenvk")
             mpv_set_option_string(handle, "hwdec", "videotoolbox")
+            mpv_set_option_string(handle, "hwdec-codecs", "all")
+            // 16-bit half-float FBO + Mitchell crisp 4K downscaling + HDR/EDR colorspace hint
+            mpv_set_option_string(handle, "fbo-format", "rgba16hf")
             mpv_set_option_string(handle, "target-colorspace-hint", "yes")
+            mpv_set_option_string(handle, "tone-mapping", "spline")
+            mpv_set_option_string(handle, "dscale", "mitchell")
+            mpv_set_option_string(handle, "scale", "bilinear")
+            mpv_set_option_string(handle, "cscale", "bilinear")
+            mpv_set_option_string(handle, "video-sync", "audio")
             mpv_set_option_string(handle, "video-rotate", "no")
             mpv_set_option_string(handle, "subs-match-os-language", "yes")
             mpv_set_option_string(handle, "subs-fallback", "yes")
             mpv_set_option_string(handle, "keep-open", "yes")
-            mpv_set_option_string(handle, "demuxer-max-bytes", "64MiB")
-            mpv_set_option_string(handle, "demuxer-max-back-bytes", "32MiB")
+            mpv_set_option_string(handle, "demuxer-max-bytes", "96MiB")
+            mpv_set_option_string(handle, "demuxer-max-back-bytes", "48MiB")
 
             guard mpv_initialize(handle) >= 0 else {
                 mpv_terminate_destroy(handle)
                 self.mpv = nil
                 return
             }
+
+            self.applyAspectModeLocked(self.currentAspectMode, handle: handle)
 
             mpv_observe_property(handle, 1, "time-pos", MPV_FORMAT_DOUBLE)
             mpv_observe_property(handle, 2, "duration", MPV_FORMAT_DOUBLE)
@@ -422,13 +484,18 @@ fileprivate final class MPVEngineHost: NSObject, @unchecked Sendable {
                     mpv_set_option_string(handle, "start", "0")
                 }
 
+                // Always guarantee video track is enabled (fixes audio-only black screen after background/switch)
+                mpv_set_property_string(handle, "vid", "auto")
                 mpv_set_property_string(handle, "aid", audioId.map(String.init) ?? "auto")
                 mpv_set_property_string(handle, "sid", subtitleId.map(String.init) ?? "no")
+                self.applyAspectModeLocked(self.currentAspectMode, handle: handle)
+
                 var speed = Double(rate)
                 mpv_set_property(handle, "speed", MPV_FORMAT_DOUBLE, &speed)
 
                 var flag: Int32 = 0
                 mpv_set_property(handle, "pause", MPV_FORMAT_FLAG, &flag)
+                self.onUpdate(.paused(false))
 
                 self.runCommand(["loadfile", url.absoluteString, "replace"])
                 if let extSub = externalSubtitleURL {
@@ -473,15 +540,41 @@ fileprivate final class MPVEngineHost: NSObject, @unchecked Sendable {
         #endif
     }
 
-    func setAspectFill(_ fill: Bool) {
+    func setAspectMode(_ mode: VideoAspectMode) {
         #if canImport(Libmpv)
         queue.async { [weak self] in
-            guard let handle = self?.mpv else { return }
-            var val: Double = fill ? 1.0 : 0.0
-            mpv_set_property(handle, "panscan", MPV_FORMAT_DOUBLE, &val)
+            guard let self else { return }
+            self.currentAspectMode = mode
+            guard let handle = self.mpv else { return }
+            self.applyAspectModeLocked(mode, handle: handle)
         }
         #endif
     }
+
+    #if canImport(Libmpv)
+    private func applyAspectModeLocked(_ mode: VideoAspectMode, handle: OpaquePointer) {
+        var panscan: Double = 0.0
+        switch mode {
+        case .fit:
+            mpv_set_property_string(handle, "keepaspect", "yes")
+            mpv_set_property_string(handle, "video-aspect-override", "-1")
+            panscan = 0.0
+        case .stretch:
+            mpv_set_property_string(handle, "keepaspect", "no")
+            mpv_set_property_string(handle, "video-aspect-override", "-1")
+            panscan = 0.0
+        case .fill:
+            mpv_set_property_string(handle, "keepaspect", "yes")
+            mpv_set_property_string(handle, "video-aspect-override", "-1")
+            panscan = 1.0
+        case .ratio16x9:
+            mpv_set_property_string(handle, "keepaspect", "yes")
+            mpv_set_property_string(handle, "video-aspect-override", "16:9")
+            panscan = 0.0
+        }
+        mpv_set_property(handle, "panscan", MPV_FORMAT_DOUBLE, &panscan)
+    }
+    #endif
 
     func setAudioTrack(_ mpvId: Int) {
         #if canImport(Libmpv)
@@ -527,7 +620,7 @@ fileprivate final class MPVEngineHost: NSObject, @unchecked Sendable {
             guard let handle = self?.mpv else { return }
             var flag: Int32 = 1
             mpv_set_property(handle, "pause", MPV_FORMAT_FLAG, &flag)
-            mpv_set_option_string(handle, "vid", "no")
+            mpv_set_property_string(handle, "vid", "no")
         }
         #endif
     }
@@ -536,7 +629,7 @@ fileprivate final class MPVEngineHost: NSObject, @unchecked Sendable {
         #if canImport(Libmpv)
         queue.async { [weak self] in
             guard let handle = self?.mpv else { return }
-            mpv_set_option_string(handle, "vid", "auto")
+            mpv_set_property_string(handle, "vid", "auto")
         }
         #endif
     }
@@ -553,13 +646,41 @@ fileprivate final class MPVEngineHost: NSObject, @unchecked Sendable {
         mpv_command_async(handle, 0, &constArgs)
     }
 
+    private func emitCurrentVideoStats(handle: OpaquePointer) {
+        var w: Int64 = 0
+        var h: Int64 = 0
+        mpv_get_property(handle, "video-params/w", MPV_FORMAT_INT64, &w)
+        mpv_get_property(handle, "video-params/h", MPV_FORMAT_INT64, &h)
+        var hwdecText = "硬解"
+        if let cStr = mpv_get_property_string(handle, "hwdec-current") {
+            let raw = String(cString: cStr)
+            mpv_free(cStr)
+            if raw == "no" || raw.isEmpty {
+                hwdecText = "软解"
+            } else {
+                hwdecText = "VideoToolbox 硬解"
+            }
+        }
+        if w > 0 && h > 0 {
+            self.onUpdate(.videoStats("\(w)×\(h) · \(hwdecText)"))
+        }
+    }
+
     private func drainEvents() {
         queue.async { [weak self] in
             guard let self, let handle = self.mpv else { return }
             while let eventPtr = mpv_wait_event(handle, 0) {
                 let event = eventPtr.pointee
                 if event.event_id == MPV_EVENT_NONE { break }
-                if event.event_id == MPV_EVENT_PROPERTY_CHANGE, let dataPtr = event.data {
+
+                if event.event_id == MPV_EVENT_FILE_LOADED || event.event_id == MPV_EVENT_PLAYBACK_RESTART {
+                    var pausedFlag: Int32 = 0
+                    if mpv_get_property(handle, "pause", MPV_FORMAT_FLAG, &pausedFlag) >= 0 {
+                        self.onUpdate(.paused(pausedFlag != 0))
+                    }
+                    self.onUpdate(.buffering(false))
+                    self.emitCurrentVideoStats(handle: handle)
+                } else if event.event_id == MPV_EVENT_PROPERTY_CHANGE, let dataPtr = event.data {
                     let prop = dataPtr.assumingMemoryBound(to: mpv_event_property.self).pointee
                     let name = String(cString: prop.name)
                     if prop.format == MPV_FORMAT_DOUBLE, let valPtr = prop.data {
@@ -602,7 +723,7 @@ public struct DualEngineSurfaceView: View {
         case .avPlayer:
             AVPlayerSurfaceRepresentable(
                 player: controller.avPlayer,
-                isAspectFill: controller.isAspectFill
+                aspectMode: controller.aspectMode
             ) { pip in
                 controller.pipController = pip
             }
@@ -614,9 +735,9 @@ private struct MPVHostContainerRepresentable: UIViewRepresentable {
     let host: MPVEngineHost
 
     func makeUIView(context: Context) -> MPVMetalContainerView {
-        let view = MPVMetalContainerView(metalLayer: host.metalLayer)
-        host.attachToLayerIfNeeded()
-        return view
+        MPVMetalContainerView(metalLayer: host.metalLayer) {
+            host.attachToLayerIfNeeded()
+        }
     }
 
     func updateUIView(_ uiView: MPVMetalContainerView, context: Context) {
@@ -626,34 +747,62 @@ private struct MPVHostContainerRepresentable: UIViewRepresentable {
 
 private final class MPVMetalContainerView: UIView {
     private let metalLayer: MPVMetalLayer
+    private let onValidBoundsReady: () -> Void
+    private var hasAttached = false
 
-    init(metalLayer: MPVMetalLayer) {
+    init(metalLayer: MPVMetalLayer, onValidBoundsReady: @escaping () -> Void) {
         self.metalLayer = metalLayer
-        super.init(frame: .zero)
+        self.onValidBoundsReady = onValidBoundsReady
+        super.init(frame: UIScreen.main.bounds)
         backgroundColor = .black
         layer.addSublayer(metalLayer)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) not implemented") }
 
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        setNeedsLayout()
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
+        guard bounds.width > 1, bounds.height > 1 else { return }
+        let scale = window?.screen.nativeScale ?? UIScreen.main.nativeScale
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        metalLayer.contentsScale = scale
         metalLayer.frame = bounds
+        metalLayer.drawableSize = CGSize(
+            width: max(2, (bounds.width * scale).rounded()),
+            height: max(2, (bounds.height * scale).rounded())
+        )
         CATransaction.commit()
+
+        if !hasAttached {
+            hasAttached = true
+            onValidBoundsReady()
+        }
     }
 }
 
 private struct AVPlayerSurfaceRepresentable: UIViewRepresentable {
     let player: AVPlayer
-    let isAspectFill: Bool
+    let aspectMode: VideoAspectMode
     let onPiPReady: (AVPictureInPictureController?) -> Void
+
+    private var gravity: AVLayerVideoGravity {
+        switch aspectMode {
+        case .fit, .ratio16x9: return .resizeAspect
+        case .stretch: return .resize
+        case .fill: return .resizeAspectFill
+        }
+    }
 
     func makeUIView(context: Context) -> AVPlayerContainerView {
         let view = AVPlayerContainerView()
         view.playerLayer.player = player
-        view.playerLayer.videoGravity = isAspectFill ? .resizeAspectFill : .resizeAspect
+        view.playerLayer.videoGravity = gravity
         if AVPictureInPictureController.isPictureInPictureSupported() {
             let controller = AVPictureInPictureController(playerLayer: view.playerLayer)
             DispatchQueue.main.async { onPiPReady(controller) }
@@ -662,7 +811,7 @@ private struct AVPlayerSurfaceRepresentable: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: AVPlayerContainerView, context: Context) {
-        uiView.playerLayer.videoGravity = isAspectFill ? .resizeAspectFill : .resizeAspect
+        uiView.playerLayer.videoGravity = gravity
     }
 }
 

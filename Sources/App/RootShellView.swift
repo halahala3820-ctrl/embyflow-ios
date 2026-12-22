@@ -1,6 +1,12 @@
 import SwiftUI
 import EmbyCore
 
+public enum AppRoute: Hashable {
+    case item(String)
+    case library(MediaItem)
+    case person(PersonRef)
+}
+
 public enum SidebarDestination: Hashable {
     case home
     case libraries
@@ -17,6 +23,7 @@ public struct RootShellView: View {
 
     @State private var selectedTab: Int = 0
     @State private var sidebarSelection: SidebarDestination? = .home
+    @State private var padNavPath = NavigationPath()
 
     public init() {}
 
@@ -63,30 +70,35 @@ public struct RootShellView: View {
         TabView(selection: $selectedTab) {
             NavigationStack {
                 HomeView()
+                    .registerAppRoutes()
             }
             .tabItem { Label("首页", systemImage: "play.rectangle.on.rectangle") }
             .tag(0)
 
             NavigationStack {
                 LibrariesOverviewView()
+                    .registerAppRoutes()
             }
             .tabItem { Label("片库", systemImage: "square.grid.2x2") }
             .tag(1)
 
             NavigationStack {
                 SearchView()
+                    .registerAppRoutes()
             }
             .tabItem { Label("搜索", systemImage: "magnifyingglass") }
             .tag(2)
 
             NavigationStack {
                 FavoritesView()
+                    .registerAppRoutes()
             }
             .tabItem { Label("收藏", systemImage: "heart") }
             .tag(3)
 
             NavigationStack {
                 SettingsView()
+                    .registerAppRoutes()
             }
             .tabItem { Label("我的", systemImage: "person.crop.circle") }
             .tag(4)
@@ -130,26 +142,32 @@ public struct RootShellView: View {
                 }
             }
         } detail: {
-            NavigationStack {
-                switch sidebarSelection ?? .home {
-                case .home:
-                    HomeView()
-                case .libraries:
-                    LibrariesOverviewView()
-                case .library(let view):
-                    LibraryGridView(library: view)
-                case .search:
-                    SearchView()
-                case .favorites:
-                    FavoritesView()
-                case .downloads:
-                    DownloadsView()
-                case .mine:
-                    SettingsView()
+            NavigationStack(path: $padNavPath) {
+                Group {
+                    switch sidebarSelection ?? .home {
+                    case .home:
+                        HomeView()
+                    case .libraries:
+                        LibrariesOverviewView()
+                    case .library(let view):
+                        LibraryGridView(library: view)
+                    case .search:
+                        SearchView()
+                    case .favorites:
+                        FavoritesView()
+                    case .downloads:
+                        DownloadsView()
+                    case .mine:
+                        SettingsView()
+                    }
                 }
+                .registerAppRoutes()
             }
         }
         .navigationSplitViewStyle(.balanced)
+        .onChange(of: sidebarSelection) { _ in
+            padNavPath = NavigationPath()
+        }
     }
 
     private func libraryIcon(for collectionType: String?) -> String {
@@ -158,6 +176,21 @@ public struct RootShellView: View {
         case "tvshows": return "tv"
         case "boxsets": return "rectangle.stack"
         default: return "folder"
+        }
+    }
+}
+
+private extension View {
+    func registerAppRoutes() -> some View {
+        self.navigationDestination(for: AppRoute.self) { route in
+            switch route {
+            case .item(let itemId):
+                ItemDetailView(itemId: itemId)
+            case .library(let lib):
+                LibraryGridView(library: lib)
+            case .person(let person):
+                PersonWorksView(person: person)
+            }
         }
     }
 }

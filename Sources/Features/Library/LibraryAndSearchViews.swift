@@ -11,7 +11,7 @@ public struct LibrariesOverviewView: View {
         ScrollView {
             LazyVGrid(columns: columns, spacing: 16) {
                 ForEach(appState.views) { view in
-                    NavigationLink(destination: LibraryGridView(library: view)) {
+                    NavigationLink(value: AppRoute.library(view)) {
                         ZStack(alignment: .bottomLeading) {
                             CachedEmbyImage(
                                 url: EmbyClient.imageURL(
@@ -69,6 +69,7 @@ public struct LibraryGridView: View {
 
     @State private var items: [MediaItem] = []
     @State private var totalCount: Int = 0
+    @State private var hasMore: Bool = false
     @State private var isLoading: Bool = false
     @State private var errorText: String?
 
@@ -100,6 +101,10 @@ public struct LibraryGridView: View {
                 if let errorText, items.isEmpty {
                     EmbyEmptyStateView("加载失败", systemImage: "exclamationmark.triangle", description: errorText)
                         .padding(.top, 40)
+                } else if isLoading && items.isEmpty {
+                    ProgressView(criteria.hasClientFilter ? "正在按条件筛选影片..." : "正在加载片库...")
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 60)
                 } else if !isLoading && items.isEmpty {
                     EmbyEmptyStateView(
                         "暂无符合筛选条件的影片",
@@ -111,14 +116,28 @@ public struct LibraryGridView: View {
                     }
                     .padding(.top, 40)
                 } else {
+                    if criteria.hasClientFilter {
+                        HStack(spacing: 6) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundStyle(AppTheme.accent)
+                            Text("已按条件精准筛选：共匹配 \(totalCount) 部（\(summaryText)）")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            Spacer()
+                        }
+                        .padding(.horizontal, horizontalPad)
+                    }
+
                     LazyVGrid(columns: columns, spacing: 18) {
                         ForEach(items) { item in
-                            NavigationLink(value: item.id) {
+                            NavigationLink(value: AppRoute.item(item.id)) {
                                 PosterCard(item: item, baseURL: appState.activeServer?.activeBaseURL ?? "", width: nil)
                             }
                             .buttonStyle(.plain)
+                            .accessibilityIdentifier("library_poster_\(item.id)")
                             .onAppear {
-                                if item.id == items.last?.id, items.count < totalCount, !isLoading {
+                                if item.id == items.last?.id, hasMore, !isLoading {
                                     Task { await loadMore() }
                                 }
                             }
@@ -136,9 +155,6 @@ public struct LibraryGridView: View {
         }
         .navigationTitle(totalCount > 0 ? "\(activeLibrary.localizedLibraryName) (\(totalCount))" : activeLibrary.localizedLibraryName)
         .navigationBarTitleDisplayMode(.inline)
-        .navigationDestination(for: String.self) { itemId in
-            ItemDetailView(itemId: itemId)
-        }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if !criteria.isDefault {
@@ -313,13 +329,18 @@ public struct LibraryGridView: View {
     private func reload() async {
         items = []
         totalCount = 0
+        hasMore = false
         await loadMore()
     }
 
     private func loadMore() async {
         if appState.isDemoMode {
-            items = DemoFixtures.latestItems
+            let pool = DemoFixtures.heroItems + DemoFixtures.latestItems
+            var seen = Set<String>()
+            let unique = pool.filter { seen.insert($0.id).inserted }
+            items = unique.filter { criteria.matches($0) }
             totalCount = items.count
+            hasMore = false
             return
         }
         guard let server = appState.activeServer, let token = appState.activeToken else { return }
@@ -328,21 +349,19 @@ public struct LibraryGridView: View {
         defer { isLoading = false }
 
         do {
-            let page = try await appState.client.fetchLibraryItems(
+            let page = try await appState.client.fetchFilteredLibraryPage(
                 profile: server,
                 token: token,
                 parentId: activeLibrary.id,
-                startIndex: items.count,
-                limit: 48,
-                sortBy: criteria.sort.rawValue,
-                sortOrder: criteria.sort.sortOrder,
-                onlyUnplayed: criteria.onlyUnplayed,
-                genre: criteria.genre,
-                years: criteria.year.yearsQueryValue,
-                minCommunityRating: criteria.rating.minRating
+                criteria: criteria,
+                offset: items.count,
+                pageSize: 48
             )
-            items.append(contentsOf: page.items)
-            totalCount = page.totalRecordCount ?? items.count
+            var existingIds = Set(items.map(\.id))
+            let fresh = page.items.filter { existingIds.insert($0.id).inserted }
+            items.append(contentsOf: fresh)
+            totalCount = page.totalMatchedCount
+            hasMore = page.hasMore && !fresh.isEmpty
         } catch EmbyError.unauthorized {
             appState.handleUnauthorized()
         } catch {
@@ -361,8 +380,7 @@ public struct SearchView: View {
     @State private var query: String = ""
     @State private var result = SmartSearchResult()
     @State private var isSearching: Bool = false
-
-    private let hotSuggestions = ["新海诚", "宫崎骏", "诺兰", "周星驰", "星际穿越", "三体", "科幻", "悬疑"]
+    @State private var hotSuggestions: [String] = ["新海诚", "宫崎骏", "诺兰", "周星驰", "星际穿越", "科幻", "悬疑", "动画"]
 
     public init() {}
 
@@ -467,7 +485,7 @@ public struct SearchView: View {
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: 14) {
                                     ForEach(result.persons) { person in
-                                        NavigationLink(destination: PersonWorksView(person: person)) {
+                                        NavigationLink(value: AppRoute.person(person)) {
                                             VStack(spacing: 6) {
                                                 CachedEmbyImage(
                                                     url: EmbyClient.imageURL(
@@ -505,10 +523,11 @@ public struct SearchView: View {
                                 .padding(.horizontal)
                             LazyVGrid(columns: columns, spacing: 18) {
                                 ForEach(result.items) { item in
-                                    NavigationLink(value: item.seriesId ?? item.id) {
+                                    NavigationLink(value: AppRoute.item(item.seriesId ?? item.id)) {
                                         PosterCard(item: item, baseURL: baseURL, width: nil)
                                     }
                                     .buttonStyle(.plain)
+                                    .accessibilityIdentifier("search_poster_\(item.id)")
                                 }
                             }
                             .padding(.horizontal)
@@ -523,8 +542,11 @@ public struct SearchView: View {
         .onSubmit(of: .search) {
             appState.recordSearch(query)
         }
-        .navigationDestination(for: String.self) { itemId in
-            ItemDetailView(itemId: itemId)
+        .task {
+            if !appState.isDemoMode, let server = appState.activeServer, let token = appState.activeToken {
+                let dynamic = await appState.client.fetchHotSearchSuggestions(profile: server, token: token)
+                if !dynamic.isEmpty { hotSuggestions = dynamic }
+            }
         }
         .task(id: query) {
             let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -532,13 +554,30 @@ public struct SearchView: View {
                 result = SmartSearchResult()
                 return
             }
-            try? await Task.sleep(nanoseconds: 280_000_000)
+            try? await Task.sleep(nanoseconds: 250_000_000)
             guard !Task.isCancelled else { return }
             await performSearch(trimmed)
         }
     }
 
     private func performSearch(_ term: String) async {
+        if appState.isDemoMode {
+            let pool = DemoFixtures.heroItems + DemoFixtures.latestItems
+            var seen = Set<String>()
+            let unique = pool.filter { seen.insert($0.id).inserted }
+            let norm = SearchQueryNormalizer.normalize(term)
+            let matched = unique.filter { item in
+                SearchQueryNormalizer.normalize(item.name).contains(norm)
+                    || SearchQueryNormalizer.characterOverlapRatio(query: term, target: item.name) >= 0.45
+                    || LibraryFilterCriteria(genre: term).matches(item)
+            }
+            result = SmartSearchResult(
+                persons: [],
+                items: matched.isEmpty ? unique : SearchQueryNormalizer.rank(matched, query: term),
+                hint: "已为你找到与「\(term)」相关的演示影片"
+            )
+            return
+        }
         guard let server = appState.activeServer, let token = appState.activeToken else { return }
         isSearching = true
         defer { isSearching = false }
@@ -609,7 +648,7 @@ public struct PersonWorksView: View {
                 } else {
                     LazyVGrid(columns: columns, spacing: 18) {
                         ForEach(items) { item in
-                            NavigationLink(value: item.id) {
+                            NavigationLink(value: AppRoute.item(item.id)) {
                                 PosterCard(item: item, baseURL: baseURL, width: nil)
                             }
                             .buttonStyle(.plain)
@@ -622,9 +661,6 @@ public struct PersonWorksView: View {
         }
         .navigationTitle(person.name)
         .navigationBarTitleDisplayMode(.inline)
-        .navigationDestination(for: String.self) { itemId in
-            ItemDetailView(itemId: itemId)
-        }
         .task(id: person.id) {
             await loadWorks()
         }
@@ -661,7 +697,7 @@ public struct FavoritesView: View {
             } else {
                 LazyVGrid(columns: columns, spacing: 18) {
                     ForEach(items) { item in
-                        NavigationLink(value: item.seriesId ?? item.id) {
+                        NavigationLink(value: AppRoute.item(item.seriesId ?? item.id)) {
                             PosterCard(item: item, baseURL: appState.activeServer?.activeBaseURL ?? "", width: nil)
                         }
                         .buttonStyle(.plain)
@@ -671,9 +707,6 @@ public struct FavoritesView: View {
             }
         }
         .navigationTitle("收藏")
-        .navigationDestination(for: String.self) { itemId in
-            ItemDetailView(itemId: itemId)
-        }
         .refreshable { await loadFavorites() }
         .task { await loadFavorites() }
     }

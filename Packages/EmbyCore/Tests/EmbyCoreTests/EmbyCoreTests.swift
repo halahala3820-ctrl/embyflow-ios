@@ -447,4 +447,173 @@ final class EmbyCoreTests: XCTestCase {
         let found = await index.search(query: "新海")
         XCTAssertEqual(found.first?.id, "p-shinkai")
     }
+
+    func testClientVerifiedLibraryFilterMatchesAndFallbackPagination() async throws {
+        // Mock items simulating a server that IGNORES Genres/Years/MinCommunityRating params
+        let rawJSON = """
+        {
+          "Items": [
+            {"Id":"m1","Name":"三体","Type":"Series","ProductionYear":2023,"CommunityRating":8.7,"Genres":["Sci-Fi & Fantasy","悬疑"],"UserData":{"Played":false}},
+            {"Id":"m2","Name":"热辣滚烫","Type":"Movie","ProductionYear":2024,"CommunityRating":7.8,"Genres":["喜剧","剧情"],"UserData":{"Played":true}},
+            {"Id":"m3","Name":"沙丘2","Type":"Movie","ProductionYear":2024,"CommunityRating":8.6,"Genres":["科幻","冒险"],"UserData":{"Played":false}},
+            {"Id":"m4","Name":"老片","Type":"Movie","ProductionYear":1998,"CommunityRating":9.1,"Genres":["剧情"],"UserData":{"Played":false}}
+          ],
+          "TotalRecordCount": 4
+        }
+        """
+        let payload = Data(rawJSON.utf8)
+        let transport = MockHTTPTransport([
+            .response(statusCode: 200, body: payload),
+            .response(statusCode: 200, body: payload),
+            .response(statusCode: 200, body: payload)
+        ])
+        let client = EmbyClient(transport: transport, retryDelayScale: 0)
+        let profile = ServerProfile(name: "Test", routes: ["https://mock.example"], userId: "u1", username: "u")
+
+        // 1. Bilingual genre match ("科幻" matches both "科幻" and "Sci-Fi & Fantasy")
+        let scifiPage = try await client.fetchFilteredLibraryPage(
+            profile: profile,
+            token: "tok",
+            parentId: "lib1",
+            criteria: LibraryFilterCriteria(genre: "科幻")
+        )
+        XCTAssertTrue(scifiPage.isClientFiltered)
+        XCTAssertEqual(scifiPage.items.map(\.id), ["m1", "m3"])
+        XCTAssertEqual(scifiPage.totalMatchedCount, 2)
+
+        // 2. Combined Genre + Year + Rating + Unplayed filter
+        let strictPage = try await client.fetchFilteredLibraryPage(
+            profile: profile,
+            token: "tok",
+            parentId: "lib1",
+            criteria: LibraryFilterCriteria(genre: "科幻", year: .y2024, rating: .above85, onlyUnplayed: true)
+        )
+        XCTAssertEqual(strictPage.items.map(\.id), ["m3"])
+        XCTAssertEqual(strictPage.totalMatchedCount, 1)
+
+        // 3. Earlier (<2000) year filter
+        let earlierPage = try await client.fetchFilteredLibraryPage(
+            profile: profile,
+            token: "tok",
+            parentId: "lib1",
+            criteria: LibraryFilterCriteria(year: .earlier)
+        )
+        XCTAssertEqual(earlierPage.items.map(\.id), ["m4"])
+    }
+
+    func testFuzzyTypoTokensAndDanmakuAutoCleanAndURLBuilder() {
+        // Typo & noise stripping
+        XCTAssertEqual(SearchQueryNormalizer.stripNoiseSuffixes("新海诚电影"), "新海诚")
+        let typoTokens = SearchQueryNormalizer.fallbackTokens(for: "星际传越")
+        XCTAssertTrue(typoTokens.contains("星际"))
+        XCTAssertGreaterThanOrEqual(SearchQueryNormalizer.characterOverlapRatio(query: "星际传越", target: "星际穿越"), 0.75)
+
+        // Danmaku title cleaner, Bilibili XML parser & custom /api/v2 URL builder
+        XCTAssertEqual(DanmakuSeasonMatcher.cleanTitleForSearch("星际穿越 (4K HDR 收藏版)"), "星际穿越")
+        XCTAssertEqual(DanmakuSeasonMatcher.cleanTitleForSearch("铃芽之旅 [2022 2160p]"), "铃芽之旅")
+
+        let sampleXML = """
+        <?xml version="1.0" encoding="UTF-8"?><i><d p="12.5,1,25,16777215,1700000000,0,abc,9001,10">4K &amp; 杜比视界太震撼了</d><d p="45.0,5,25,16776960,1700000001,0,def,9002,10">前方高能</d></i>
+        """
+        let xmlComments = DanmakuProcessor.parseBilibiliXML(from: Data(sampleXML.utf8))
+        XCTAssertEqual(xmlComments.count, 2)
+        XCTAssertEqual(xmlComments[0].text, "4K & 杜比视界太震撼了")
+        XCTAssertEqual(xmlComments[1].mode, .top)
+
+        let customURL = DanmakuService.buildEndpointURL(
+            apiBase: "https://danmu.example.com/87654321",
+            path: "/search/anime",
+            query: [("keyword", "铃芽之旅")]
+        )
+        XCTAssertNotNil(customURL)
+        XCTAssertTrue(customURL!.absoluteString.hasPrefix("https://danmu.example.com/87654321/api/v2/search/anime?keyword="))
+
+        // Best quality MediaSource selection prefers 4K over 1080p
+        let sourcesJSON = """
+        [
+          {"Id":"s1080","Name":"1080p","Bitrate":8000000,"MediaStreams":[{"Index":0,"Type":"Video","Width":1920,"Height":1080}]},
+          {"Id":"s4k","Name":"4K","Bitrate":35000000,"MediaStreams":[{"Index":0,"Type":"Video","Width":3840,"Height":2160}]}
+        ]
+        """
+        let sources = try! JSONDecoder().decode([MediaSource].self, from: Data(sourcesJSON.utf8))
+        XCTAssertEqual(MediaSource.bestQuality(in: sources)?.id, "s4k")
+    }
+
+    /// Opt-in LIVE integration verification test (reads credentials strictly from environment variables,
+    /// NEVER hardcoded). Run with EMBY_LIVE_URL / EMBY_LIVE_USER / EMBY_LIVE_PASS to prove real-server behavior!
+    func testLiveServerFilterSearchAndDanmakuIfConfigured() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let liveURL = env["EMBY_LIVE_URL"], !liveURL.isEmpty,
+              let liveUser = env["EMBY_LIVE_USER"], !liveUser.isEmpty,
+              let livePass = env["EMBY_LIVE_PASS"], !livePass.isEmpty else {
+            return
+        }
+
+        let client = EmbyClient(deviceName: "EmbyFlowLiveAudit")
+        let auth = try await client.authenticateByName(
+            baseURL: liveURL,
+            deviceId: "live-verify-001",
+            username: liveUser,
+            password: livePass
+        )
+        let profile = ServerProfile(
+            name: "LiveAudit",
+            routes: [liveURL],
+            activeRouteIndex: 0,
+            userId: auth.user.id,
+            username: auth.user.name,
+            serverId: auth.serverId ?? ""
+        )
+
+        // 1. Verify Library Filter returns STRICTLY matching items (not unfiltered server dump)
+        let views = try await client.fetchViews(profile: profile, token: auth.accessToken)
+        XCTAssertFalse(views.isEmpty, "Server views should not be empty")
+        let dramaLib = views.first(where: { $0.name.contains("华语剧") || $0.name.contains("电影") }) ?? views[0]
+        let filterCriteria = LibraryFilterCriteria(genre: "悬疑", year: .y2024)
+        let filtered = try await client.fetchFilteredLibraryPage(
+            profile: profile,
+            token: auth.accessToken,
+            parentId: dramaLib.id,
+            criteria: filterCriteria,
+            offset: 0,
+            pageSize: 24
+        )
+        XCTAssertFalse(filtered.items.isEmpty, "Live 2024 悬疑 filter should return real matched items")
+        for item in filtered.items {
+            XCTAssertTrue(filterCriteria.matches(item), "Every returned item MUST satisfy 2024 + 悬疑 filter, failed on: \(item.name)")
+        }
+
+        // 2. Verify Smart Fuzzy Search: Director, Partial Name, Typo, Genre
+        let personIndex = LocalPersonIndex()
+        let shinkai = await client.smartSearch(profile: profile, token: auth.accessToken, queryTerm: "新海诚", personIndex: personIndex)
+        XCTAssertFalse(shinkai.persons.isEmpty, "Searching 新海诚 must resolve director")
+        XCTAssertFalse(shinkai.items.isEmpty, "Searching 新海诚 must return his movies")
+
+        let typo = await client.smartSearch(profile: profile, token: auth.accessToken, queryTerm: "星际传越", personIndex: personIndex)
+        XCTAssertTrue(typo.items.contains(where: { $0.name.contains("星际穿越") }), "Typo '星际传越' must still match 星际穿越")
+
+        let genreSearch = await client.smartSearch(profile: profile, token: auth.accessToken, queryTerm: "科幻", personIndex: personIndex)
+        XCTAssertFalse(genreSearch.items.isEmpty, "Searching genre '科幻' must return Sci-Fi titles")
+        XCTAssertTrue(genreSearch.items.prefix(5).allSatisfy { LibraryFilterCriteria(genre: "科幻").matches($0) || $0.name.contains("科幻") })
+
+        // 3. Verify Dynamic Hot Search suggestions
+        let hot = await client.fetchHotSearchSuggestions(profile: profile, token: auth.accessToken)
+        XCTAssertGreaterThanOrEqual(hot.count, 6, "Dynamic hot search tags should be populated")
+
+        // 4. Verify Built-in Zero-Config Danmaku Auto-Match (direct China access, zero AppId)
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("danmaku-live-\(UUID().uuidString)")
+        let dmService = DanmakuService(cacheDirectory: tmpDir)
+        let cleanTitle = DanmakuSeasonMatcher.cleanTitleForSearch("星际穿越 (4K HDR 收藏版)")
+        let animes = try await dmService.searchAnime(apiBase: DanmakuService.defaultPublicAPIBase, keyword: cleanTitle)
+        XCTAssertFalse(animes.isEmpty, "Built-in danmaku auto-search for 星际穿越 must return matches")
+        if let first = animes.first {
+            let eps = try await dmService.fetchEpisodes(apiBase: DanmakuService.defaultPublicAPIBase, animeId: first.animeId)
+            XCTAssertFalse(eps.isEmpty, "Danmaku episodes must be non-empty")
+            if let ep = eps.first {
+                let comments = try await dmService.fetchComments(apiBase: DanmakuService.defaultPublicAPIBase, episodeId: ep.episodeId)
+                XCTAssertGreaterThan(comments.count, 100, "Real danmaku comments for 星际穿越 must load >100 items")
+            }
+        }
+        try? FileManager.default.removeItem(at: tmpDir)
+    }
 }

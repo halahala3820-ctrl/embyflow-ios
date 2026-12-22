@@ -61,7 +61,7 @@ public struct HomeView: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         LazyHStack(spacing: 14) {
                             ForEach(resumeItems) { item in
-                                NavigationLink(value: item.seriesId ?? item.id) {
+                                NavigationLink(value: AppRoute.item(item.seriesId ?? item.id)) {
                                     WideContinueCard(
                                         item: item,
                                         baseURL: baseURL,
@@ -105,9 +105,6 @@ public struct HomeView: View {
         }
         .navigationTitle(AppTheme.brandName)
         .navigationBarTitleDisplayMode(.inline)
-        .navigationDestination(for: String.self) { itemId in
-            ItemDetailView(itemId: itemId)
-        }
         .toolbar {
             if sizeClass != .regular {
                 ToolbarItem(placement: .topBarLeading) {
@@ -153,7 +150,7 @@ public struct HomeView: View {
                     .background(AppTheme.accent, in: Capsule())
 
                 ForEach(appState.views) { view in
-                    NavigationLink(destination: LibraryGridView(library: view)) {
+                    NavigationLink(value: AppRoute.library(view)) {
                         Text(view.localizedLibraryName)
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(.primary)
@@ -246,7 +243,7 @@ public struct HomeView: View {
                                 .buttonStyle(.plain)
                             }
 
-                            NavigationLink(value: item.id) {
+                            NavigationLink(value: AppRoute.item(item.id)) {
                                 Label("查看详情", systemImage: "info.circle")
                                     .font(.subheadline.weight(.semibold))
                                     .padding(.horizontal, 16)
@@ -364,9 +361,7 @@ private struct LazyLibraryRow: View {
                 Text("\(view.localizedLibraryName) · 最近更新")
                     .font(.title3.bold())
                 Spacer()
-                NavigationLink {
-                    LibraryGridView(library: view)
-                } label: {
+                NavigationLink(value: AppRoute.library(view)) {
                     HStack(spacing: 3) {
                         Text("全部")
                         Image(systemName: "chevron.right")
@@ -393,7 +388,7 @@ private struct LazyLibraryRow: View {
                         }
                     } else {
                         ForEach(items) { item in
-                            NavigationLink(value: item.id) {
+                            NavigationLink(value: AppRoute.item(item.id)) {
                                 PosterCard(item: item, baseURL: baseURL, width: posterWidth)
                             }
                             .buttonStyle(.plain)

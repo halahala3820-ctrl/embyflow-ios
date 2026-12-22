@@ -66,13 +66,13 @@ public struct DanmakuOverlayView: View {
             switch comment.mode {
             case .scroll:
                 x = size.width - CGFloat(progress) * (size.width + CGFloat(active.estimatedWidth))
-                y = CGFloat(active.lane) * laneHeight + 14
+                y = CGFloat(active.lane) * laneHeight + 44
             case .top:
                 x = size.width / 2
-                y = CGFloat(active.lane) * laneHeight + 14
+                y = CGFloat(active.lane) * laneHeight + 44
             case .bottom:
                 x = size.width / 2
-                y = size.height - CGFloat(active.lane + 1) * laneHeight - 24
+                y = size.height - CGFloat(active.lane + 1) * laneHeight - 48
             }
 
             let rgb = comment.colorRGB

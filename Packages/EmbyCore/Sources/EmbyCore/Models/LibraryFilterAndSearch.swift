@@ -53,6 +53,24 @@ public enum YearFilterPreset: String, CaseIterable, Identifiable, Sendable {
             return (1970...1999).map(String.init).joined(separator: ",")
         }
     }
+
+    public func matches(year: Int?) -> Bool {
+        guard self != .all else { return true }
+        guard let year else { return false }
+        switch self {
+        case .all: return true
+        case .y2026: return year == 2026
+        case .y2025: return year == 2025
+        case .y2024: return year == 2024
+        case .y2023: return year == 2023
+        case .y2022: return year == 2022
+        case .y2021: return year == 2021
+        case .y2020: return year == 2020
+        case .decade2010s: return (2010...2019).contains(year)
+        case .decade2000s: return (2000...2009).contains(year)
+        case .earlier: return year < 2000
+        }
+    }
 }
 
 public enum RatingFilterPreset: String, CaseIterable, Identifiable, Sendable {
@@ -103,6 +121,10 @@ public struct LibraryFilterCriteria: Equatable, Hashable, Sendable {
         return c
     }
 
+    public var hasClientFilter: Bool {
+        activeCount > 0
+    }
+
     public var isDefault: Bool {
         activeCount == 0 && sort == .dateCreated
     }
@@ -113,6 +135,89 @@ public struct LibraryFilterCriteria: Equatable, Hashable, Sendable {
         rating = .all
         sort = .dateCreated
         onlyUnplayed = false
+    }
+
+    /// Strict client-side filter matcher. Guarantees accurate results even on Emby servers
+    /// (such as custom reverse-proxied servers) that ignore `Genres`, `Years`, or `MinCommunityRating`.
+    public func matches(_ item: MediaItem) -> Bool {
+        if onlyUnplayed && item.userData?.played == true {
+            return false
+        }
+        if !year.matches(year: item.productionYear) {
+            return false
+        }
+        if let minRating = rating.minRating {
+            guard let itemRating = item.communityRating, itemRating >= minRating else {
+                return false
+            }
+        }
+        if let targetGenre = genre, !targetGenre.isEmpty {
+            guard Self.item(item, matchesGenre: targetGenre) else {
+                return false
+            }
+        }
+        return true
+    }
+
+    /// Bilingual Chinese <-> English genre equivalence table so selecting "科幻" matches "Sci-Fi & Fantasy", etc.
+    private static let genreAliases: [String: [String]] = [
+        "剧情": ["剧情", "drama"],
+        "喜剧": ["喜剧", "comedy"],
+        "动作": ["动作", "action", "action & adventure"],
+        "科幻": ["科幻", "sci-fi", "science fiction", "sci-fi & fantasy"],
+        "悬疑": ["悬疑", "mystery"],
+        "爱情": ["爱情", "romance"],
+        "犯罪": ["犯罪", "crime"],
+        "动画": ["动画", "动漫", "animation"],
+        "奇幻": ["奇幻", "fantasy", "sci-fi & fantasy"],
+        "冒险": ["冒险", "adventure", "action & adventure"],
+        "惊悚": ["惊悚", "thriller"],
+        "恐怖": ["恐怖", "horror"],
+        "战争": ["战争", "war", "war & politics"],
+        "历史": ["历史", "history"],
+        "家庭": ["家庭", "family"],
+        "纪录": ["纪录", "纪录片", "documentary"],
+        "音乐": ["音乐", "music"],
+        "儿童": ["儿童", "少儿", "kids"],
+        "西部": ["西部", "western"],
+        "武侠": ["武侠", "martial arts"],
+        "古装": ["古装", "costume"]
+    ]
+
+    public static func item(_ item: MediaItem, matchesGenre selectedGenre: String) -> Bool {
+        guard let itemGenres = item.genres, !itemGenres.isEmpty else { return false }
+        let target = selectedGenre.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !target.isEmpty else { return true }
+
+        // Expand canonical aliases if available
+        let candidates: [String] = genreAliases[selectedGenre]
+            ?? genreAliases.first(where: { $0.value.contains(target) })?.value
+            ?? [target]
+
+        for g in itemGenres {
+            let norm = g.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if norm == target || norm.contains(target) || target.contains(norm) {
+                return true
+            }
+            if candidates.contains(where: { alias in norm == alias || norm.contains(alias) }) {
+                return true
+            }
+        }
+        return false
+    }
+}
+
+public struct FilteredLibraryPage: Sendable {
+    public let items: [MediaItem]
+    public let totalMatchedCount: Int
+    public let hasMore: Bool
+    public let isClientFiltered: Bool
+
+    public init(items: [MediaItem], totalMatchedCount: Int, hasMore: Bool, isClientFiltered: Bool) {
+        self.items = items
+        self.totalMatchedCount = totalMatchedCount
+        self.hasMore = hasMore
+        self.isClientFiltered = isClientFiltered
     }
 }
 
@@ -303,12 +408,35 @@ public enum SearchQueryNormalizer {
         PersonAnchor(aliases: ["张颂文"], anchorTitles: ["狂飙", "隐秘的角落"], targetPersonNames: ["张颂文"]),
         PersonAnchor(aliases: ["黄渤"], anchorTitles: ["疯狂的石头", "封神", "无人区"], targetPersonNames: ["黄渤"]),
         PersonAnchor(aliases: ["马丽"], anchorTitles: ["夏洛特烦恼", "独行月球", "第二十条"], targetPersonNames: ["马丽"]),
-        PersonAnchor(aliases: ["刘亦菲"], anchorTitles: ["去有风的地方", "玫瑰的故事", "梦华录"], targetPersonNames: ["刘亦菲"])
+        PersonAnchor(aliases: ["刘亦菲"], anchorTitles: ["去有风的地方", "玫瑰的故事", "梦华录"], targetPersonNames: ["刘亦菲"]),
+        PersonAnchor(aliases: ["徐峥"], anchorTitles: ["我不是药神", "泰囧", "人在囧途"], targetPersonNames: ["徐峥"]),
+        PersonAnchor(aliases: ["王宝强"], anchorTitles: ["唐人街探案", "八角笼中", "树先生"], targetPersonNames: ["王宝强"]),
+        PersonAnchor(aliases: ["雷佳音"], anchorTitles: ["长安十二时辰", "人世间", "第二十条"], targetPersonNames: ["雷佳音"]),
+        PersonAnchor(aliases: ["于和伟"], anchorTitles: ["三体", "觉醒年代", "坚如磐石"], targetPersonNames: ["于和伟"]),
+        PersonAnchor(aliases: ["赵丽颖"], anchorTitles: ["风吹半夏", "知否知否应是绿肥红瘦", "第二十条"], targetPersonNames: ["赵丽颖"]),
+        PersonAnchor(aliases: ["张若昀"], anchorTitles: ["庆余年", "雪中悍刀行"], targetPersonNames: ["张若昀"]),
+        PersonAnchor(aliases: ["朱一龙"], anchorTitles: ["消失的她", "人生大事"], targetPersonNames: ["朱一龙"]),
+        PersonAnchor(aliases: ["肖战"], anchorTitles: ["陈情令", "梦中的那片海"], targetPersonNames: ["肖战"]),
+        PersonAnchor(aliases: ["王一博"], anchorTitles: ["无名", "热烈", "长空之王"], targetPersonNames: ["王一博"]),
+        PersonAnchor(aliases: ["白敬亭"], anchorTitles: ["开端", "南来北往", "卿卿日常"], targetPersonNames: ["白敬亭"]),
+        PersonAnchor(aliases: ["岩井俊二"], anchorTitles: ["情书", "关于莉莉周的一切"], targetPersonNames: ["岩井俊二"]),
+        PersonAnchor(aliases: ["黑泽明"], anchorTitles: ["七武士", "罗生门"], targetPersonNames: ["黑泽明"]),
+        PersonAnchor(aliases: ["马丁斯科塞斯", "斯科塞斯"], anchorTitles: ["无间行者", "华尔街之狼", "出租车司机"], targetPersonNames: ["马丁·斯科塞斯", "Martin Scorsese"]),
+        PersonAnchor(aliases: ["雷德利斯科特"], anchorTitles: ["火星救援", "角斗士", "异形"], targetPersonNames: ["雷德利·斯科特", "Ridley Scott"]),
+        PersonAnchor(aliases: ["基努里维斯"], anchorTitles: ["黑客帝国", "疾速追杀"], targetPersonNames: ["基努·里维斯", "Keanu Reeves"]),
+        PersonAnchor(aliases: ["小罗伯特唐尼", "钢铁侠"], anchorTitles: ["钢铁侠", "复仇者联盟", "奥本海默"], targetPersonNames: ["小罗伯特·唐尼", "Robert Downey Jr."]),
+        PersonAnchor(aliases: ["漫威", "复仇者"], anchorTitles: ["复仇者联盟", "钢铁侠", "蜘蛛侠"], targetPersonNames: ["凯文·费奇", "Kevin Feige"]),
+        PersonAnchor(aliases: ["吉卜力"], anchorTitles: ["千与千寻", "龙猫", "哈尔的移动城堡"], targetPersonNames: ["宫崎骏", "高畑勋"])
     ]
 
     public static let commonChineseGenres: Set<String> = [
         "剧情", "喜剧", "动作", "科幻", "悬疑", "爱情", "惊悚", "恐怖",
-        "犯罪", "动画", "奇幻", "冒险", "战争", "历史", "家庭", "纪录", "音乐", "西部", "儿童"
+        "犯罪", "动画", "奇幻", "冒险", "战争", "历史", "家庭", "纪录", "音乐", "西部", "儿童", "武侠", "古装"
+    ]
+
+    private static let noiseSuffixes: [String] = [
+        "电影", "电视剧", "剧集", "动漫", "动画", "番剧", "国漫", "日漫", "美剧", "韩剧", "港剧",
+        "全集", "合集", "系列", "高清", "蓝光", "4k", "hdr", "未删减", "完整版", "第1季", "第2季", "第3季"
     ]
 
     /// Normalizes a query: Traditional->Simplified, lowercased, strips spaces & punctuation.
@@ -332,10 +460,29 @@ public enum SearchQueryNormalizer {
         return String(trimmed.map { tradToSimp[$0] ?? $0 })
     }
 
-    /// Generates fallback fuzzy tokens when the full query returns sparse results.
+    /// Strips noisy trailing terms like "新海诚电影" -> "新海诚", "星际穿越4K" -> "星际穿越".
+    public static func stripNoiseSuffixes(_ text: String) -> String {
+        var current = simplifiedQuery(text)
+        let lower = current.lowercased()
+        for suffix in noiseSuffixes {
+            if lower.hasSuffix(suffix) && current.count > suffix.count + 1 {
+                current = String(current.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                break
+            }
+        }
+        return current
+    }
+
+    /// Generates rich fallback fuzzy tokens (stripped noise, space segments, prefix/suffix/sliding 2-char CJK bigrams)
+    /// so typos like "星际传越" or "铃芽的门" still hit "星际穿越" and "铃芽之旅".
     public static func fallbackTokens(for query: String) -> [String] {
         let simp = simplifiedQuery(query)
         var tokens: [String] = []
+
+        let stripped = stripNoiseSuffixes(simp)
+        if stripped.count >= 2 && stripped != simp {
+            tokens.append(stripped)
+        }
 
         // 1. Space/punctuation split segments (e.g. "星际 穿越" -> ["星际", "穿越"])
         let parts = simp.components(separatedBy: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters))
@@ -345,35 +492,40 @@ public enum SearchQueryNormalizer {
         }
 
         // 2. Compact without spaces/punctuation (e.g. "流浪地球 2" -> "流浪地球2")
-        let compact = normalize(simp)
+        let compact = normalize(stripped)
         if compact.count >= 2 && compact != simp.lowercased() {
             tokens.append(compact)
         }
 
-        // 3. CJK prefix / suffix 2-char windows for fuzzy matching (e.g. "新海诚电影" -> "新海", "海诚"; "铃芽之旅2022" -> "铃芽")
-        if compact.count >= 3 {
-            let chars = Array(compact)
+        // 3. Prefix, suffix, and overlapping 2-char windows for typo-tolerant fuzzy search
+        let chars = Array(compact)
+        if chars.count >= 3 {
             let prefix2 = String(chars.prefix(2))
-            if !tokens.contains(prefix2) { tokens.append(prefix2) }
+            let suffix2 = String(chars.suffix(2))
+            tokens.append(prefix2)
             if chars.count >= 4 {
-                let prefix3 = String(chars.prefix(3))
-                if !tokens.contains(prefix3) { tokens.append(prefix3) }
+                tokens.append(String(chars.prefix(3)))
+                tokens.append(suffix2)
+                // Middle bigram (catches typos at start or end, e.g. "星际传越" -> "际传", "的铃芽门" -> "铃芽")
+                tokens.append(String(chars[1..<3]))
+            } else {
+                tokens.append(suffix2)
             }
         }
 
-        // Deduplicate preserving order
         var seen = Set<String>([simp.lowercased()])
-        return tokens.filter { seen.insert($0.lowercased()).inserted }
+        return tokens.filter { $0.count >= 2 && seen.insert($0.lowercased()).inserted }
     }
 
-    /// Finds matching known filmmaker/actor anchor if query matches (exact, prefix, or contains).
+    /// Finds matching known filmmaker/actor anchor if query matches (exact, prefix, contains, or stripped noise).
     public static func matchKnownPersonAnchor(for query: String) -> PersonAnchor? {
         let q = normalize(query)
+        let strippedQ = normalize(stripNoiseSuffixes(query))
         guard q.count >= 2 else { return nil }
         return knownPersonAnchors.first { anchor in
             anchor.aliases.contains { alias in
                 let a = normalize(alias)
-                return a == q || a.contains(q) || q.contains(a)
+                return a == q || a == strippedQ || a.contains(q) || q.contains(a) || (!strippedQ.isEmpty && (a.contains(strippedQ) || strippedQ.contains(a)))
             }
         }
     }
@@ -391,9 +543,18 @@ public enum SearchQueryNormalizer {
         return false
     }
 
+    /// Character-overlap ratio (0.0...1.0) between normalized query and target title (handles single-char typos like "星际传越" vs "星际穿越").
+    public static func characterOverlapRatio(query: String, target: String) -> Double {
+        let q = Array(normalize(query))
+        let t = Set(normalize(target))
+        guard !q.isEmpty, !t.isEmpty else { return 0 }
+        let hits = q.filter { t.contains($0) }.count
+        return Double(hits) / Double(q.count)
+    }
+
     /// Ranks combined search candidates by fuzzy relevance to the user's query.
     public static func rank(_ items: [MediaItem], query: String, personWorkIds: Set<String> = []) -> [MediaItem] {
-        let q = normalize(query)
+        let q = normalize(stripNoiseSuffixes(query))
         guard !q.isEmpty else { return items }
 
         var seen = Set<String>()
@@ -414,15 +575,22 @@ public enum SearchQueryNormalizer {
         if name == q || orig == q {
             score = 1000
         } else if name.hasPrefix(q) || orig.hasPrefix(q) {
-            score = 800
+            score = 820
         } else if name.contains(q) || orig.contains(q) {
-            score = 650
+            score = 680
         } else if isPersonWork {
-            score = 550
+            score = 600
         } else if isSubsequence(q, of: name) || (!orig.isEmpty && isSubsequence(q, of: orig)) {
-            score = 450
+            score = 500
         } else {
-            score = 200
+            let overlap = max(characterOverlapRatio(query: q, target: name), characterOverlapRatio(query: q, target: orig))
+            if overlap >= 0.70 {
+                score = 460
+            } else if overlap >= 0.45 {
+                score = 340
+            } else {
+                score = 180
+            }
         }
         // Prefer Movies & Series over individual Episodes when scores tie
         if item.type == "Movie" || item.type == "Series" {
