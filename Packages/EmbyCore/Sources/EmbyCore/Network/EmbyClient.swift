@@ -266,8 +266,8 @@ public actor EmbyClient {
             libraryCatalogCache[cacheKey] = catalog
         }
 
-        // 2. Scan additional batches (up to 1000 items max) until we have enough matched items to serve `offset + pageSize`
-        let maxCatalogScan = 1000
+        // 2. Scan additional batches (up to 2500 items max) until we have enough matched items to serve `offset + pageSize`
+        let maxCatalogScan = 2500
         let batchSize = 250
         var matched = catalog.items.filter { criteria.matches($0) }
 
@@ -426,7 +426,7 @@ public actor EmbyClient {
                 ("IncludeItemTypes", "Movie,Series"),
                 ("SortBy", "CommunityRating,DateCreated"),
                 ("SortOrder", "Descending"),
-                ("Limit", "100"),
+                ("Limit", "200"),
                 ("Fields", "People")
             ]
         ) else { return }

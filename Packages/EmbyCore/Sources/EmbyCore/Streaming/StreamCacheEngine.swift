@@ -189,31 +189,49 @@ public actor StreamCacheEngine {
             )
         }
 
-        let (finalURL, response, _) = try await fetchWithSafeRedirects(
+        // 1. Prefer HEAD probe (zero body bytes, 100% safe even on CDNs that ignore Range and return 200 OK!)
+        var finalURL: URL?
+        var totalLength: Int64?
+        if let (headURL, headResp, _) = try? await fetchWithSafeRedirects(
             url: stream.resolvedURL ?? stream.upstreamURL,
-            range: "bytes=0-0",
+            method: "HEAD",
+            range: nil,
             policy: stream.tokenPolicy
-        )
-
-        guard (200...299).contains(response.statusCode) else {
-            throw EmbyError.status(response.statusCode, "视频流元数据探测失败")
+        ), (200...299).contains(headResp.statusCode),
+           let headLen = Self.extractTotalLength(from: headResp), headLen > 0 {
+            finalURL = headURL
+            totalLength = headLen
         }
 
-        let totalLength = Self.extractTotalLength(from: response)
-        guard let totalLength, totalLength > 0 else {
+        // 2. Fallback to minimal 1-byte Range GET if server returns 405 or omits Content-Length on HEAD
+        if totalLength == nil {
+            let (probeURL, response, _) = try await fetchWithSafeRedirects(
+                url: stream.resolvedURL ?? stream.upstreamURL,
+                method: "GET",
+                range: "bytes=0-0",
+                policy: stream.tokenPolicy
+            )
+            guard (200...299).contains(response.statusCode) else {
+                throw EmbyError.status(response.statusCode, "视频流元数据探测失败")
+            }
+            finalURL = probeURL
+            totalLength = Self.extractTotalLength(from: response)
+        }
+
+        guard let resolved = finalURL, let total = totalLength, total > 0 else {
             throw EmbyError.network("上游未返回有效视频大小")
         }
 
-        stream.resolvedURL = finalURL
-        stream.totalLength = totalLength
+        stream.resolvedURL = resolved
+        stream.totalLength = total
         streams[streamKey] = stream
 
-        if let host = finalURL.host, host != stream.upstreamURL.host {
+        if let host = resolved.host, host != stream.upstreamURL.host {
             await diagnostics.updateProxy { $0.resolvedRedirectHost = host }
             await diagnostics.log(.info, category: "Proxy", "媒体流落地节点：\(host)（已执行 Origin Token 隔离）")
         }
 
-        return StreamMetadata(totalLength: totalLength, contentType: stream.contentType, resolvedURL: finalURL)
+        return StreamMetadata(totalLength: total, contentType: stream.contentType, resolvedURL: resolved)
     }
 
     /// Loads a single `blockSize` block (disk cache -> single-flight deduplication -> hedged fetch).
@@ -433,14 +451,17 @@ public actor StreamCacheEngine {
     /// Manually follows up to 5 redirects in a SINGLE data round-trip, strictly isolating `X-Emby-Token` to origin.
     private func fetchWithSafeRedirects(
         url: URL,
-        range: String,
+        method: String = "GET",
+        range: String?,
         policy: OriginTokenPolicy?
     ) async throws -> (URL, HTTPURLResponse, Data) {
         var current = url
         for _ in 0..<5 {
             var req = URLRequest(url: current)
-            req.httpMethod = "GET"
-            req.setValue(range, forHTTPHeaderField: "Range")
+            req.httpMethod = method
+            if let range {
+                req.setValue(range, forHTTPHeaderField: "Range")
+            }
             req.setValue("\(EmbyClient.clientName)/\(EmbyClient.clientVersion)", forHTTPHeaderField: "User-Agent")
             if let policy, policy.shouldAttachToken(for: current) {
                 req.setValue(policy.token, forHTTPHeaderField: "X-Emby-Token")
@@ -589,6 +610,15 @@ public final class RedirectBlockingTransport: NSObject, HTTPTransport, URLSessio
             task.resume()
         }
         #else
+        // For metadata probes (`Range: bytes=0-0`), read ONLY headers via `bytes(for:)` so a CDN
+        // that ignores Range and returns a 20GB `200 OK` body can NEVER OOM the app!
+        if request.httpMethod == "GET", request.value(forHTTPHeaderField: "Range") == "bytes=0-0" {
+            let (_, response) = try await session.bytes(for: request)
+            guard let http = response as? HTTPURLResponse else {
+                throw EmbyError.network("无效的代理 HTTP 响应")
+            }
+            return (Data(), http)
+        }
         let (data, response) = try await session.data(for: request)
         #endif
         guard let http = response as? HTTPURLResponse else {

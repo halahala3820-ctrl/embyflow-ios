@@ -58,6 +58,7 @@ const allFiles = walkFiles(root);
 const secretPatterns = [
   /X-Emby-Token"\s*:\s*"[A-Za-z0-9]{16,}"/i,
   /"Pw"\s*:\s*"[^"]{3,}"/i,
+  /\/api\/v1\/danmu\/[0-9a-f]{16,}/i,
   /ghp_[A-Za-z0-9]{20,}/,
   /gho_[A-Za-z0-9]{20,}/,
 ];

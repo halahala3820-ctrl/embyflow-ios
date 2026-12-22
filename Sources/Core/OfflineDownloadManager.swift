@@ -14,6 +14,7 @@ public final class OfflineDownloadManager: NSObject, ObservableObject {
     private var activeTasks: [String: URLSessionDownloadTask] = [:]
     private var resumeDataMap: [String: Data] = [:]
     private var taskIdToItemId: [Int: String] = [:]
+    private var taskOriginBaseURL: [Int: String] = [:]
     private var session: URLSession!
 
     public override init() {
@@ -86,6 +87,7 @@ public final class OfflineDownloadManager: NSObject, ObservableObject {
         let task = session.downloadTask(with: req)
         activeTasks[item.id] = task
         taskIdToItemId[task.taskIdentifier] = item.id
+        taskOriginBaseURL[task.taskIdentifier] = serverBaseURL
 
         Task {
             await store.upsert(record)
@@ -131,6 +133,7 @@ public final class OfflineDownloadManager: NSObject, ObservableObject {
 
         activeTasks[itemId] = task
         taskIdToItemId[task.taskIdentifier] = itemId
+        taskOriginBaseURL[task.taskIdentifier] = rec.serverBaseURL
         Task {
             await store.upsert(rec)
             await refresh()
@@ -149,6 +152,28 @@ public final class OfflineDownloadManager: NSObject, ObservableObject {
 }
 
 extension OfflineDownloadManager: URLSessionDownloadDelegate {
+    /// Enforces strict Origin Token Isolation on 302 CDN redirects during offline downloads.
+    nonisolated public func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        let taskId = task.taskIdentifier
+        Task { @MainActor [weak self] in
+            var nextReq = request
+            if let originBase = self?.taskOriginBaseURL[taskId],
+               let nextURL = request.url,
+               let policy = OriginTokenPolicy(serverBaseURL: originBase, token: "guard"),
+               !policy.shouldAttachToken(for: nextURL) {
+                nextReq.setValue(nil, forHTTPHeaderField: "X-Emby-Token")
+                nextReq.setValue(nil, forHTTPHeaderField: "X-Emby-Authorization")
+            }
+            completionHandler(nextReq)
+        }
+    }
+
     nonisolated public func urlSession(
         _ session: URLSession,
         downloadTask: URLSessionDownloadTask,

@@ -43,9 +43,16 @@ jobs:
 
       - name: Generate Xcode project (with MPVKit 1.1.1)
         working-directory: ${{ steps.root.outputs.dir }}
+        env:
+          SECRET_DANMAKU_API: ${{ secrets.DEFAULT_DANMAKU_API_URL }}
         run: |
           mkdir -p Resources
           xcodegen generate
+          if [ -n "$SECRET_DANMAKU_API" ] && [ -f "Resources/Info.plist" ]; then
+            /usr/libexec/PlistBuddy -c "Set :EmbyFlowDefaultDanmakuAPI $SECRET_DANMAKU_API" Resources/Info.plist \
+              || /usr/libexec/PlistBuddy -c "Add :EmbyFlowDefaultDanmakuAPI string $SECRET_DANMAKU_API" Resources/Info.plist
+            echo "Injected default danmaku endpoint from encrypted CI secret (value redacted)."
+          fi
 
       - name: Build unsigned iOS / iPadOS app archive
         working-directory: ${{ steps.root.outputs.dir }}

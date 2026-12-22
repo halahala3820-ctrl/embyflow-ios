@@ -205,13 +205,22 @@ public struct SettingsView: View {
                     .keyboardType(.URL)
                     .onSubmit { appState.persistState() }
 
-                if appState.danmakuAPIURL != DanmakuService.defaultPublicAPIBase {
-                    Button("恢复默认自动弹幕接口") {
-                        appState.danmakuAPIURL = DanmakuService.defaultPublicAPIBase
+                HStack(spacing: 10) {
+                    Button("恢复默认弹幕") {
+                        appState.danmakuAPIURL = AppState.defaultDanmakuAPIURL
                         appState.persistState()
-                        appState.showToast("已恢复默认弹幕自动匹配接口")
+                        appState.showToast("已恢复默认自动弹幕接口")
                     }
                     .font(.caption)
+                    .buttonStyle(.bordered)
+
+                    Button("内置 B 站源") {
+                        appState.danmakuAPIURL = DanmakuService.builtinBilibiliSource
+                        appState.persistState()
+                        appState.showToast("已切换为内置 B 站直连弹幕源")
+                    }
+                    .font(.caption)
+                    .buttonStyle(.bordered)
                 }
 
                 Toggle("默认开启弹幕", isOn: $appState.danmakuStyle.enabled)

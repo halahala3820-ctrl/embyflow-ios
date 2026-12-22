@@ -426,7 +426,19 @@ public enum SearchQueryNormalizer {
         PersonAnchor(aliases: ["基努里维斯"], anchorTitles: ["黑客帝国", "疾速追杀"], targetPersonNames: ["基努·里维斯", "Keanu Reeves"]),
         PersonAnchor(aliases: ["小罗伯特唐尼", "钢铁侠"], anchorTitles: ["钢铁侠", "复仇者联盟", "奥本海默"], targetPersonNames: ["小罗伯特·唐尼", "Robert Downey Jr."]),
         PersonAnchor(aliases: ["漫威", "复仇者"], anchorTitles: ["复仇者联盟", "钢铁侠", "蜘蛛侠"], targetPersonNames: ["凯文·费奇", "Kevin Feige"]),
-        PersonAnchor(aliases: ["吉卜力"], anchorTitles: ["千与千寻", "龙猫", "哈尔的移动城堡"], targetPersonNames: ["宫崎骏", "高畑勋"])
+        PersonAnchor(aliases: ["吉卜力"], anchorTitles: ["千与千寻", "龙猫", "哈尔的移动城堡"], targetPersonNames: ["宫崎骏", "高畑勋"]),
+        PersonAnchor(aliases: ["陈思诚"], anchorTitles: ["唐人街探案", "消失的她", "误杀"], targetPersonNames: ["陈思诚"]),
+        PersonAnchor(aliases: ["林超贤"], anchorTitles: ["红海行动", "湄公河行动", "长津湖"], targetPersonNames: ["林超贤"]),
+        PersonAnchor(aliases: ["吴宇森"], anchorTitles: ["英雄本色", "喋血双雄", "变脸"], targetPersonNames: ["吴宇森"]),
+        PersonAnchor(aliases: ["杨紫"], anchorTitles: ["长相思", "香蜜沉沉烬如霜", "亲爱的，热爱的"], targetPersonNames: ["杨紫"]),
+        PersonAnchor(aliases: ["迪丽热巴"], anchorTitles: ["你是我的荣耀", "三生三世十里桃花"], targetPersonNames: ["迪丽热巴"]),
+        PersonAnchor(aliases: ["杨幂"], anchorTitles: ["三生三世十里桃花", "仙剑奇侠传三"], targetPersonNames: ["杨幂"]),
+        PersonAnchor(aliases: ["成毅"], anchorTitles: ["莲花楼", "琉璃"], targetPersonNames: ["成毅"]),
+        PersonAnchor(aliases: ["汤姆汉克斯", "tom hanks"], anchorTitles: ["阿甘正传", "拯救大兵瑞恩", "荒岛余生"], targetPersonNames: ["汤姆·汉克斯", "Tom Hanks"]),
+        PersonAnchor(aliases: ["布拉德皮特", "brad pitt"], anchorTitles: ["搏击俱乐部", "七宗罪", "子弹列车"], targetPersonNames: ["布拉德·皮特", "Brad Pitt"]),
+        PersonAnchor(aliases: ["马特达蒙", "matt damon"], anchorTitles: ["火星救援", "谍影重重", "心灵捕手"], targetPersonNames: ["马特·达蒙", "Matt Damon"]),
+        PersonAnchor(aliases: ["宋康昊"], anchorTitles: ["寄生虫", "杀人回忆", "辩护人"], targetPersonNames: ["宋康昊"]),
+        PersonAnchor(aliases: ["新垣结衣"], anchorTitles: ["逃避虽可耻但有用", "胜者即是正义", "恋空"], targetPersonNames: ["新垣结衣"])
     ]
 
     public static let commonChineseGenres: Set<String> = [

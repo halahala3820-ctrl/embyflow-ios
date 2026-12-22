@@ -21,9 +21,14 @@ public struct PlayerScreenView: View {
     @State private var queueIndex: Int
     @State private var currentItem: MediaItem
     @State private var activeMediaSource: MediaSource?
+    @State private var availableMediaSources: [MediaSource] = []
+    @State private var overrideMediaSourceId: String?
+    @State private var overrideResumeSeconds: Double?
     @State private var playSessionId: String?
     @State private var introWindow: IntroWindow?
     @State private var hasAutoSkippedIntro: Bool = false
+    @State private var hasAutoSkippedOutro: Bool = false
+    @State private var subtitleDelay: Double = 0.0
 
     @StateObject private var controller = DualEngineController()
     @State private var isBoostSpeed: Bool = false
@@ -43,6 +48,7 @@ public struct PlayerScreenView: View {
 
     @State private var gestureHint: String?
     @State private var meterHUD: PlayerMeterHUD?
+    @State private var seekPreviewHUD: SeekPreviewHUD?
     @State private var brightnessValue: Double = Double(UIScreen.main.brightness)
     @State private var volumeValue: Double = Double(AVAudioSession.sharedInstance().outputVolume)
     @State private var seekDragStart: Double?
@@ -56,6 +62,8 @@ public struct PlayerScreenView: View {
     @State private var currentClockText: String = ""
     @State private var batteryPercent: Int = 100
     @State private var clockTask: Task<Void, Never>?
+    @State private var interruptionObserver: NSObjectProtocol?
+    @State private var wasPlayingBeforeInterruption: Bool = false
 
     private enum SidePanelTab: String, CaseIterable {
         case episodes = "选集"
@@ -68,6 +76,19 @@ public struct PlayerScreenView: View {
         let icon: String
         let title: String
         let value: Double // 0...1
+    }
+
+    private struct SeekPreviewHUD: Equatable {
+        let target: Double
+        let delta: Double
+    }
+
+    private var currentSeriesSkipKey: String {
+        currentItem.seriesId ?? currentItem.id
+    }
+
+    private var currentSeriesSkipConfig: SeriesSkipConfig {
+        appState.seriesSkipConfigs[currentSeriesSkipKey] ?? SeriesSkipConfig()
     }
 
     public init(request: PlaybackRequest) {
@@ -89,10 +110,10 @@ public struct PlayerScreenView: View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            // Hidden MPVolumeView bridge for true iOS hardware volume gesture control
+            // Off-screen non-zero MPVolumeView bridge so iOS 16-18 initializes real hardware volume control
             HiddenSystemVolumeBridge(adjuster: volumeAdjuster)
-                .frame(width: 1, height: 1)
-                .opacity(0.01)
+                .frame(width: 120, height: 32)
+                .offset(x: -5000, y: -5000)
 
             DualEngineSurfaceView(controller: controller)
                 .ignoresSafeArea()
@@ -101,6 +122,7 @@ public struct PlayerScreenView: View {
                 comments: danmakuComments,
                 currentTime: controller.currentTime,
                 isPlaying: controller.isPlaying,
+                playbackRate: controller.playbackRate,
                 style: appState.danmakuStyle
             )
             .ignoresSafeArea()
@@ -115,7 +137,33 @@ public struct PlayerScreenView: View {
                     .background(.ultraThinMaterial, in: Circle())
             }
 
-            if let meter = meterHUD {
+            if let seekHUD = seekPreviewHUD {
+                VStack(spacing: 10) {
+                    HStack(spacing: 6) {
+                        Image(systemName: seekHUD.delta >= 0 ? "forward.fill" : "backward.fill")
+                            .foregroundStyle(AppTheme.accent)
+                        Text("\(EmbyFormatter.clock(seconds: seekHUD.target)) / \(EmbyFormatter.clock(seconds: controller.duration))")
+                            .font(.headline.monospacedDigit())
+                            .foregroundStyle(.white)
+                    }
+                    Text("\(seekHUD.delta >= 0 ? "+" : "")\(Int(seekHUD.delta)) 秒")
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.85))
+                    GeometryReader { g in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.white.opacity(0.25))
+                            Capsule()
+                                .fill(AppTheme.accent)
+                                .frame(width: max(4, g.size.width * min(1, max(0, seekHUD.target / max(1, controller.duration)))))
+                        }
+                    }
+                    .frame(width: 180, height: 5)
+                }
+                .padding(.horizontal, 22)
+                .padding(.vertical, 16)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .allowsHitTesting(false)
+            } else if let meter = meterHUD {
                 VStack(spacing: 10) {
                     Image(systemName: meter.icon)
                         .font(.title2.weight(.semibold))
@@ -175,18 +223,22 @@ public struct PlayerScreenView: View {
                 controlsOverlay
             }
 
-            if isLocked && showControls {
-                VStack {
-                    Spacer()
-                    Button { isLocked = false } label: {
-                        Label("已锁屏 · 点击解锁", systemImage: "lock.fill")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 10)
-                            .background(.ultraThinMaterial, in: Capsule())
+            // Left-middle ergonomic screen lock / unlock button (matching 爱奇艺 / 腾讯 / B站)
+            if showControls && !showSidePanel {
+                HStack {
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        isLocked.toggle()
+                        showTransientHint(isLocked ? "已锁定屏幕，防止误触" : "已解锁屏幕")
+                    } label: {
+                        Image(systemName: isLocked ? "lock.fill" : "lock.open")
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(isLocked ? AppTheme.accent : .white)
+                            .padding(12)
+                            .background(.ultraThinMaterial, in: Circle())
                     }
-                    .padding(.bottom, 36)
+                    .padding(.leading, 20)
+                    Spacer()
                 }
             }
 
@@ -210,6 +262,7 @@ public struct PlayerScreenView: View {
             }
         }
         .statusBarHidden(true)
+        .persistentSystemOverlays(.hidden)
         .modifier(PlayerKeyboardShortcutsModifier(
             onTogglePlayPause: { togglePlayPause() },
             onSeekBackward: { seek(by: -10) },
@@ -231,17 +284,44 @@ public struct PlayerScreenView: View {
             UIApplication.shared.isIdleTimerDisabled = playing
         }
         .onChange(of: controller.currentTime) { newTime in
+            // 1. Custom per-series Skip Intro (works even without Emby chapter markers)
+            let customSkip = currentSeriesSkipConfig
+            if !hasAutoSkippedIntro && customSkip.introSeconds > 5 && newTime > 1 && newTime < customSkip.introSeconds - 1 {
+                hasAutoSkippedIntro = true
+                controller.seek(to: customSkip.introSeconds)
+                showTransientHint("已自动跳过片头（\(Int(customSkip.introSeconds))秒）")
+                return
+            }
+            // 2. Chapter-based Auto Skip Intro
             if appState.autoSkipIntro, !hasAutoSkippedIntro,
                let intro = introWindow, intro.contains(newTime) {
                 hasAutoSkippedIntro = true
                 controller.seek(to: intro.endSeconds)
                 appState.showToast("已自动跳过片头")
+                return
+            }
+            // 3. Custom per-series Skip Outro -> automatically jump to next episode!
+            if hasNextEpisode && !hasAutoSkippedOutro && customSkip.outroSeconds > 10 && controller.duration > (customSkip.outroSeconds + 60) {
+                let triggerPoint = controller.duration - customSkip.outroSeconds
+                if newTime >= triggerPoint {
+                    hasAutoSkippedOutro = true
+                    showTransientHint("即将自动跳过片尾进入下一集")
+                    playNextEpisode()
+                }
             }
         }
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
+            try? AVAudioSession.sharedInstance().setActive(true)
             brightnessValue = Double(UIScreen.main.brightness)
             volumeValue = Double(volumeAdjuster.currentVolume())
+            controller.setSubtitleAppearance(
+                scale: appState.subtitleScale,
+                delay: subtitleDelay,
+                bottomPos: appState.subtitleBottomPos
+            )
+            setupRemoteCommandCenter()
+            setupAudioInterruptionObserver()
         }
         .task(id: currentItem.id) {
             await startPlayback(for: currentItem)
@@ -313,9 +393,9 @@ public struct PlayerScreenView: View {
                 if seekDragStart == nil { seekDragStart = controller.currentTime }
                 let delta = Double(ratioDelta) * 180.0
                 let target = max(0, min(controller.duration, (seekDragStart ?? controller.currentTime) + delta))
-                let sign = delta >= 0 ? "+" : ""
                 meterHUD = nil
-                gestureHint = "\(EmbyFormatter.clock(seconds: target)) (\(sign)\(Int(delta))s)"
+                gestureHint = nil
+                seekPreviewHUD = SeekPreviewHUD(target: target, delta: delta)
             },
             onHorizontalPanEnded: { ratioDelta in
                 if let base = seekDragStart {
@@ -323,7 +403,7 @@ public struct PlayerScreenView: View {
                     controller.seek(to: base + delta)
                 }
                 seekDragStart = nil
-                gestureHint = nil
+                seekPreviewHUD = nil
             },
             onVerticalPanChanged: { isLeftSide, deltaRatio in
                 if isLeftSide {
@@ -501,13 +581,6 @@ public struct PlayerScreenView: View {
                         .padding(.vertical, 8)
                         .background(.ultraThinMaterial, in: Capsule())
                 }
-
-                Button { isLocked = true } label: {
-                    Image(systemName: "lock.open")
-                        .foregroundStyle(.white)
-                        .padding(10)
-                        .background(.ultraThinMaterial, in: Circle())
-                }
             }
             .padding(.horizontal, 20)
             .padding(.top, 18)
@@ -535,113 +608,46 @@ public struct PlayerScreenView: View {
                         .foregroundStyle(.white)
                 }
 
-                HStack(spacing: 18) {
-                    Button { seek(by: -10) } label: {
-                        Image(systemName: "gobackward.10").font(.title3).foregroundStyle(.white)
-                    }
-
-                    Button { togglePlayPause() } label: {
-                        Image(systemName: controller.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.title2)
-                            .foregroundStyle(.white)
-                            .frame(width: 44, height: 44)
-                            .background(AppTheme.accent, in: Circle())
-                    }
-
-                    Button { seek(by: 10) } label: {
-                        Image(systemName: "goforward.10").font(.title3).foregroundStyle(.white)
-                    }
-
-                    if hasNextEpisode {
-                        Button { playNextEpisode() } label: {
-                            Label("下一集", systemImage: "forward.end.fill")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.green)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .background(.ultraThinMaterial, in: Capsule())
+                HStack(spacing: 12) {
+                    HStack(spacing: 14) {
+                        Button { seek(by: -10) } label: {
+                            Image(systemName: "gobackward.10").font(.title3).foregroundStyle(.white)
                         }
-                    }
 
-                    Spacer()
-
-                    // Bedtime sleep timer
-                    Menu {
-                        Button("关闭定时") { setSleepTimer(minutes: nil, afterEpisode: false) }
-                        Button("15 分钟后暂停") { setSleepTimer(minutes: 15, afterEpisode: false) }
-                        Button("30 分钟后暂停") { setSleepTimer(minutes: 30, afterEpisode: false) }
-                        Button("60 分钟后暂停") { setSleepTimer(minutes: 60, afterEpisode: false) }
-                        Button("播完本集后暂停") { setSleepTimer(minutes: nil, afterEpisode: true) }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "moon.zzz")
-                            if let mins = sleepTimerRemainingMinutes {
-                                Text("\(mins)分")
-                            } else if sleepAfterCurrentEpisode {
-                                Text("本集")
-                            }
-                        }
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle((sleepTimerRemainingMinutes != nil || sleepAfterCurrentEpisode) ? AppTheme.accent : .white)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(.ultraThinMaterial, in: Capsule())
-                    }
-
-                    Menu {
-                        ForEach([Float(0.5), 0.75, 1.0, 1.25, 1.5, 2.0, 3.0], id: \.self) { rate in
-                            Button("\(String(format: "%.2g", rate))x") {
-                                controller.setRate(rate)
-                            }
-                        }
-                    } label: {
-                        Text("\(String(format: "%.2g", controller.playbackRate))x")
-                            .font(.caption.bold())
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(.ultraThinMaterial, in: Capsule())
-                    }
-
-                    Button {
-                        brightnessValue = Double(UIScreen.main.brightness)
-                        volumeValue = Double(volumeAdjuster.currentVolume())
-                        sidePanelTab = .display
-                        withAnimation { showSidePanel = true }
-                    } label: {
-                        Label("画面/音量", systemImage: "slider.horizontal.3")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(.ultraThinMaterial, in: Capsule())
-                    }
-                    .accessibilityIdentifier("player_display_button")
-
-                    Button {
-                        sidePanelTab = .tracks
-                        withAnimation { showSidePanel = true }
-                    } label: {
-                        Label("音轨/字幕", systemImage: "captions.bubble")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(.ultraThinMaterial, in: Capsule())
-                    }
-                    .accessibilityIdentifier("player_tracks_button")
-
-                    if request.queue.count > 1 {
-                        Button {
-                            sidePanelTab = .episodes
-                            withAnimation { showSidePanel = true }
-                        } label: {
-                            Label("选集", systemImage: "list.bullet")
-                                .font(.caption.weight(.semibold))
+                        Button { togglePlayPause() } label: {
+                            Image(systemName: controller.isPlaying ? "pause.fill" : "play.fill")
+                                .font(.title2)
                                 .foregroundStyle(.white)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .background(.ultraThinMaterial, in: Capsule())
+                                .frame(width: 44, height: 44)
+                                .background(AppTheme.accent, in: Circle())
+                        }
+
+                        Button { seek(by: 10) } label: {
+                            Image(systemName: "goforward.10").font(.title3).foregroundStyle(.white)
+                        }
+
+                        if hasNextEpisode {
+                            Button { playNextEpisode() } label: {
+                                Label("下一集", systemImage: "forward.end.fill")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.green)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(.ultraThinMaterial, in: Capsule())
+                            }
+                        }
+                    }
+
+                    // Uses right-aligned layout on iPad / Landscape, and automatically scrolls horizontally on narrow iPhone Portrait!
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 10) {
+                            Spacer(minLength: 8)
+                            bottomUtilityPills
+                        }
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 10) {
+                                bottomUtilityPills
+                            }
                         }
                     }
                 }
@@ -652,6 +658,117 @@ public struct PlayerScreenView: View {
                 LinearGradient(colors: [.clear, .black.opacity(0.78)], startPoint: .top, endPoint: .bottom)
                     .ignoresSafeArea()
             )
+        }
+    }
+
+    @ViewBuilder
+    private var bottomUtilityPills: some View {
+        // Bedtime sleep timer
+        Menu {
+            Button("关闭定时") { setSleepTimer(minutes: nil, afterEpisode: false) }
+            Button("15 分钟后暂停") { setSleepTimer(minutes: 15, afterEpisode: false) }
+            Button("30 分钟后暂停") { setSleepTimer(minutes: 30, afterEpisode: false) }
+            Button("60 分钟后暂停") { setSleepTimer(minutes: 60, afterEpisode: false) }
+            Button("播完本集后暂停") { setSleepTimer(minutes: nil, afterEpisode: true) }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "moon.zzz")
+                if let mins = sleepTimerRemainingMinutes {
+                    Text("\(mins)分")
+                } else if sleepAfterCurrentEpisode {
+                    Text("本集")
+                }
+            }
+            .font(.caption.weight(.semibold))
+            .foregroundStyle((sleepTimerRemainingMinutes != nil || sleepAfterCurrentEpisode) ? AppTheme.accent : .white)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(.ultraThinMaterial, in: Capsule())
+        }
+
+        if availableMediaSources.count > 1, let activeSrc = activeMediaSource {
+            Menu {
+                ForEach(availableMediaSources) { src in
+                    Button {
+                        guard src.id != activeSrc.id else { return }
+                        overrideMediaSourceId = src.id
+                        overrideResumeSeconds = controller.currentTime
+                        showTransientHint("正在切换清晰度：\(src.shortVersionLabel)")
+                        Task { await startPlayback(for: currentItem) }
+                    } label: {
+                        if src.id == activeSrc.id {
+                            Label(src.shortVersionLabel, systemImage: "checkmark")
+                        } else {
+                            Text(src.shortVersionLabel)
+                        }
+                    }
+                }
+            } label: {
+                Text(activeSrc.specBadges.first ?? "切换版本")
+                    .font(.caption.bold())
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(.ultraThinMaterial, in: Capsule())
+            }
+            .accessibilityIdentifier("player_clarity_menu")
+        }
+
+        Menu {
+            ForEach([Float(0.5), 0.75, 1.0, 1.25, 1.5, 2.0, 3.0], id: \.self) { rate in
+                Button("\(String(format: "%.2g", rate))x") {
+                    controller.setRate(rate)
+                }
+            }
+        } label: {
+            Text("\(String(format: "%.2g", controller.playbackRate))x")
+                .font(.caption.bold())
+                .foregroundStyle(.white)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(.ultraThinMaterial, in: Capsule())
+        }
+
+        Button {
+            brightnessValue = Double(UIScreen.main.brightness)
+            volumeValue = Double(volumeAdjuster.currentVolume())
+            sidePanelTab = .display
+            withAnimation { showSidePanel = true }
+        } label: {
+            Label("画面/音量", systemImage: "slider.horizontal.3")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(.ultraThinMaterial, in: Capsule())
+        }
+        .accessibilityIdentifier("player_display_button")
+
+        Button {
+            sidePanelTab = .tracks
+            withAnimation { showSidePanel = true }
+        } label: {
+            Label("音轨/字幕", systemImage: "captions.bubble")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(.ultraThinMaterial, in: Capsule())
+        }
+        .accessibilityIdentifier("player_tracks_button")
+
+        if request.queue.count > 1 {
+            Button {
+                sidePanelTab = .episodes
+                withAnimation { showSidePanel = true }
+            } label: {
+                Label("选集", systemImage: "list.bullet")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(.ultraThinMaterial, in: Capsule())
+            }
         }
     }
 
@@ -691,9 +808,8 @@ public struct PlayerScreenView: View {
                         VStack(spacing: 8) {
                             ForEach(Array(request.queue.enumerated()), id: \.element.id) { idx, ep in
                                 Button {
-                                    queueIndex = idx
-                                    currentItem = ep
                                     showSidePanel = false
+                                    switchToEpisode(at: idx)
                                 } label: {
                                     HStack {
                                         Text("\(ep.episodeCode ?? "E\(idx + 1)") · \(ep.name)")
@@ -761,6 +877,52 @@ public struct PlayerScreenView: View {
                                     .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
                                 }
                             }
+
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text("字幕样式与时间微调").font(.caption).foregroundStyle(.secondary).padding(.top, 6)
+                                HStack {
+                                    Text("字号：\(String(format: "%.1fx", appState.subtitleScale))").font(.caption)
+                                    Spacer()
+                                    Slider(value: $appState.subtitleScale, in: 0.6...1.8, step: 0.1) { _ in
+                                        appState.persistState()
+                                    }
+                                    .frame(width: 150)
+                                    .tint(AppTheme.accent)
+                                    .onChange(of: appState.subtitleScale) { val in
+                                        controller.setSubtitleAppearance(scale: val, delay: subtitleDelay, bottomPos: appState.subtitleBottomPos)
+                                    }
+                                }
+                                HStack {
+                                    Text("位置：\(appState.subtitleBottomPos)%").font(.caption)
+                                    Spacer()
+                                    Slider(
+                                        value: Binding(
+                                            get: { Double(appState.subtitleBottomPos) },
+                                            set: { val in
+                                                appState.subtitleBottomPos = Int(val.rounded())
+                                                controller.setSubtitleAppearance(scale: appState.subtitleScale, delay: subtitleDelay, bottomPos: appState.subtitleBottomPos)
+                                            }
+                                        ),
+                                        in: 75...100,
+                                        step: 1
+                                    ) { _ in appState.persistState() }
+                                    .frame(width: 150)
+                                    .tint(AppTheme.accent)
+                                }
+                                HStack {
+                                    Text("延迟：\(String(format: "%+.1fs", subtitleDelay))").font(.caption)
+                                    Spacer()
+                                    Slider(value: $subtitleDelay, in: -5.0...5.0, step: 0.5)
+                                        .frame(width: 150)
+                                        .tint(AppTheme.accent)
+                                        .onChange(of: subtitleDelay) { val in
+                                            controller.setSubtitleAppearance(scale: appState.subtitleScale, delay: val, bottomPos: appState.subtitleBottomPos)
+                                        }
+                                }
+                            }
+                            .foregroundStyle(.white)
+                            .padding(12)
+                            .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
                         }
 
                     case .display:
@@ -835,6 +997,56 @@ public struct PlayerScreenView: View {
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                             }
+
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text("自定义跳过片头 / 片尾（本剧记忆）").font(.subheadline.weight(.semibold))
+                                HStack(spacing: 6) {
+                                    Text("片头").font(.caption).foregroundStyle(.secondary).frame(width: 30, alignment: .leading)
+                                    ForEach([0, 60, 90, 120], id: \.self) { sec in
+                                        let active = Int(currentSeriesSkipConfig.introSeconds) == sec
+                                        Button(sec == 0 ? "关闭" : "\(sec)秒") {
+                                            var cfg = currentSeriesSkipConfig
+                                            cfg.introSeconds = Double(sec)
+                                            appState.saveSeriesSkipConfig(cfg, forSeriesKey: currentSeriesSkipKey)
+                                        }
+                                        .font(.caption2.weight(.semibold))
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 6)
+                                        .background(active ? AppTheme.accent : Color.white.opacity(0.10), in: Capsule())
+                                        .buttonStyle(.plain)
+                                    }
+                                    Button("当前") {
+                                        var cfg = currentSeriesSkipConfig
+                                        cfg.introSeconds = max(10, controller.currentTime.rounded())
+                                        appState.saveSeriesSkipConfig(cfg, forSeriesKey: currentSeriesSkipKey)
+                                        showTransientHint("已设片头为 \(Int(cfg.introSeconds)) 秒")
+                                    }
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 6)
+                                    .background(Color.white.opacity(0.14), in: Capsule())
+                                    .buttonStyle(.plain)
+                                }
+
+                                HStack(spacing: 6) {
+                                    Text("片尾").font(.caption).foregroundStyle(.secondary).frame(width: 30, alignment: .leading)
+                                    ForEach([0, 90, 120, 180], id: \.self) { sec in
+                                        let active = Int(currentSeriesSkipConfig.outroSeconds) == sec
+                                        Button(sec == 0 ? "关闭" : "\(sec)秒") {
+                                            var cfg = currentSeriesSkipConfig
+                                            cfg.outroSeconds = Double(sec)
+                                            appState.saveSeriesSkipConfig(cfg, forSeriesKey: currentSeriesSkipKey)
+                                        }
+                                        .font(.caption2.weight(.semibold))
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 6)
+                                        .background(active ? AppTheme.accent : Color.white.opacity(0.10), in: Capsule())
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                            }
+                            .padding(12)
+                            .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
 
                             VStack(alignment: .leading, spacing: 6) {
                                 Text("当前解码信息").font(.caption).foregroundStyle(.secondary)
@@ -913,11 +1125,16 @@ public struct PlayerScreenView: View {
     private func startPlayback(for item: MediaItem) async {
         errorMessage = nil
         hasAutoSkippedIntro = false
+        hasAutoSkippedOutro = false
+        subtitleDelay = 0.0
         statusBanner = "正在解析播放地址与音轨..."
         startClockAndBatteryLoop()
 
         if appState.isDemoMode {
-            activeMediaSource = item.mediaSources?.first
+            availableMediaSources = item.mediaSources ?? []
+            activeMediaSource = availableMediaSources.first(where: { $0.id == overrideMediaSourceId })
+                ?? MediaSource.bestQuality(in: availableMediaSources)
+                ?? availableMediaSources.first
             selectedAudioEmbyIndex = activeMediaSource?.audioStreams.first?.index
             selectedSubtitleEmbyIndex = activeMediaSource?.subtitleStreams.first?.index
             statusBanner = "高清硬解 · 极速预加载 · 4K 杜比视界 HEVC"
@@ -926,9 +1143,10 @@ public struct PlayerScreenView: View {
             currentClockText = "20:30"
             batteryPercent = 88
             controller.setDemoPreviewState(
-                currentTime: item.userData?.resumeSeconds ?? 3120,
+                currentTime: overrideResumeSeconds ?? item.userData?.resumeSeconds ?? 3120,
                 duration: max(item.runtimeSeconds, 10140)
             )
+            overrideResumeSeconds = nil
             showControls = true
             return
         }
@@ -961,7 +1179,9 @@ public struct PlayerScreenView: View {
 
         do {
             let info = try await appState.client.fetchPlaybackInfo(profile: server, token: token, itemId: item.id)
-            guard let source = info.mediaSources.first(where: { $0.id == request.preferredMediaSourceId })
+            availableMediaSources = info.mediaSources
+            let preferredId = overrideMediaSourceId ?? request.preferredMediaSourceId
+            guard let source = info.mediaSources.first(where: { $0.id == preferredId })
                 ?? MediaSource.bestQuality(in: info.mediaSources)
                 ?? info.mediaSources.first else {
                 errorMessage = "未找到可播放的媒体源"
@@ -1031,11 +1251,18 @@ public struct PlayerScreenView: View {
                 }
             }
 
+            let resumeStart = overrideResumeSeconds ?? item.userData?.resumeSeconds ?? 0
+            overrideResumeSeconds = nil
+            controller.setSubtitleAppearance(
+                scale: appState.subtitleScale,
+                delay: subtitleDelay,
+                bottomPos: appState.subtitleBottomPos
+            )
             controller.load(
                 url: playURL,
                 engine: chosenEngine,
                 headers: headers,
-                startSeconds: item.userData?.resumeSeconds ?? 0,
+                startSeconds: resumeStart,
                 initialAudioMpvId: tracks.audioMpvId,
                 initialSubtitleMpvId: tracks.subtitleMpvId,
                 externalSubtitleURL: externalSubURL,
@@ -1180,8 +1407,33 @@ public struct PlayerScreenView: View {
                 }
             }
 
-            // 2. Fallback to automatic title match (strip noisy tags like "(4K HDR 收藏版)")
+            // 2. Primary automatic match via POST /api/v2/match (one-shot across iQIYI / Tencent / Youku / Migu / Bilibili)
             let rawKeyword = item.seriesName ?? item.name
+            let matchFileName = DanmakuSeasonMatcher.buildMatchFileName(
+                title: rawKeyword,
+                year: item.productionYear,
+                seasonNumber: item.parentIndexNumber,
+                episodeNumber: item.indexNumber,
+                isEpisode: item.type == "Episode" || item.seriesId != nil
+            )
+            var fallbackComments: [DanmakuComment] = []
+            var fallbackTitle: String?
+            if let matches = try? await appState.danmakuService.autoMatch(
+                apiBase: api,
+                fileName: matchFileName,
+                durationSeconds: item.runtimeSeconds
+            ), let best = matches.first {
+                let loaded = try await appState.danmakuService.fetchComments(apiBase: api, episodeId: best.episodeId)
+                if loaded.count >= 80 {
+                    danmakuComments = loaded
+                    danmakuStatusText = "已自动匹配：\(best.animeTitle) · \(loaded.count) 条"
+                    return
+                }
+                fallbackComments = loaded
+                fallbackTitle = best.animeTitle
+            }
+
+            // 3. Fallback to platform-ranked title search (prefers Bilibili / iQIYI / Tencent / Youku high-density danmaku)
             let cleanKeyword = DanmakuSeasonMatcher.cleanTitleForSearch(rawKeyword)
             var results = try await appState.danmakuService.searchAnime(apiBase: api, keyword: cleanKeyword)
             if results.isEmpty, cleanKeyword != rawKeyword {
@@ -1191,8 +1443,13 @@ public struct PlayerScreenView: View {
                 results = try await appState.danmakuService.searchAnime(apiBase: api, keyword: DanmakuSeasonMatcher.cleanTitleForSearch(orig))
             }
             guard !results.isEmpty else {
-                danmakuComments = []
-                danmakuStatusText = "未自动匹配，可点手动匹配"
+                if !fallbackComments.isEmpty, let fallbackTitle {
+                    danmakuComments = fallbackComments
+                    danmakuStatusText = "已自动匹配：\(fallbackTitle) · \(fallbackComments.count) 条"
+                } else {
+                    danmakuComments = []
+                    danmakuStatusText = "未自动匹配，可点手动匹配"
+                }
                 return
             }
             // Try top 3 candidates in case the first is an unreleased trailer with 0 episodes
@@ -1207,19 +1464,35 @@ public struct PlayerScreenView: View {
                 }
             }
             guard let firstAnime = matchedAnime, !matchedEpisodes.isEmpty else {
-                danmakuComments = []
-                danmakuStatusText = "未找到正片弹幕，可点手动匹配"
+                if !fallbackComments.isEmpty, let fallbackTitle {
+                    danmakuComments = fallbackComments
+                    danmakuStatusText = "已自动匹配：\(fallbackTitle) · \(fallbackComments.count) 条"
+                } else {
+                    danmakuComments = []
+                    danmakuStatusText = "未找到正片弹幕，可点手动匹配"
+                }
                 return
             }
             let epIdx = max(0, (item.indexNumber ?? 1) - 1)
             guard epIdx < matchedEpisodes.count else {
-                danmakuComments = []
-                danmakuStatusText = "集号超出，请手动匹配"
+                if !fallbackComments.isEmpty, let fallbackTitle {
+                    danmakuComments = fallbackComments
+                    danmakuStatusText = "已自动匹配：\(fallbackTitle) · \(fallbackComments.count) 条"
+                } else {
+                    danmakuComments = []
+                    danmakuStatusText = "集号超出，请手动匹配"
+                }
                 return
             }
             let loaded = try await appState.danmakuService.fetchComments(apiBase: api, episodeId: matchedEpisodes[epIdx].episodeId)
-            danmakuComments = loaded
-            danmakuStatusText = "已自动匹配：\(firstAnime.animeTitle) · \(loaded.count) 条"
+            guard !Task.isCancelled else { return }
+            if loaded.count >= fallbackComments.count {
+                danmakuComments = loaded
+                danmakuStatusText = "已自动匹配：\(firstAnime.animeTitle) · \(loaded.count) 条"
+            } else if let fallbackTitle {
+                danmakuComments = fallbackComments
+                danmakuStatusText = "已自动匹配：\(fallbackTitle) · \(fallbackComments.count) 条"
+            }
         } catch {
             danmakuStatusText = "弹幕加载失败（可手动匹配）"
             await DiagnosticHub.shared.log(.warn, category: "Danmaku", "弹幕加载失败（不影响正片播放）")
@@ -1324,9 +1597,135 @@ public struct PlayerScreenView: View {
             return
         }
         guard hasNextEpisode else { return }
-        Task { await reportStop() }
-        queueIndex += 1
-        currentItem = request.queue[queueIndex]
+        switchToEpisode(at: queueIndex + 1)
+    }
+
+    /// Unified episode transition used by BOTH "下一集" and the "选集" drawer:
+    /// snapshots previous episode for stop-reporting and clears per-episode source overrides.
+    private func switchToEpisode(at targetIndex: Int) {
+        guard targetIndex >= 0, targetIndex < request.queue.count, targetIndex != queueIndex else { return }
+        let prevItemId = currentItem.id
+        let prevSourceId = activeMediaSource?.id
+        let prevSessionId = playSessionId
+        let prevPos = controller.currentTime
+        if let server = appState.activeServer, let token = appState.activeToken, let prevSourceId {
+            Task {
+                await appState.client.reportPlaybackStopped(
+                    profile: server,
+                    token: token,
+                    itemId: prevItemId,
+                    mediaSourceId: prevSourceId,
+                    playSessionId: prevSessionId,
+                    positionSeconds: prevPos
+                )
+            }
+        }
+        overrideMediaSourceId = nil
+        overrideResumeSeconds = nil
+        danmakuComments = []
+        queueIndex = targetIndex
+        currentItem = request.queue[targetIndex]
+    }
+
+    private func setupRemoteCommandCenter() {
+        let center = MPRemoteCommandCenter.shared()
+        center.playCommand.removeTarget(nil)
+        center.pauseCommand.removeTarget(nil)
+        center.togglePlayPauseCommand.removeTarget(nil)
+        center.skipForwardCommand.removeTarget(nil)
+        center.skipBackwardCommand.removeTarget(nil)
+        center.changePlaybackPositionCommand.removeTarget(nil)
+
+        center.playCommand.isEnabled = true
+        center.playCommand.addTarget { _ in
+            Task { @MainActor in
+                controller.play()
+                updateNowPlayingInfo()
+            }
+            return .success
+        }
+        center.pauseCommand.isEnabled = true
+        center.pauseCommand.addTarget { _ in
+            Task { @MainActor in
+                controller.pause()
+                updateNowPlayingInfo()
+            }
+            return .success
+        }
+        center.togglePlayPauseCommand.isEnabled = true
+        center.togglePlayPauseCommand.addTarget { _ in
+            Task { @MainActor in
+                togglePlayPause()
+            }
+            return .success
+        }
+        center.skipForwardCommand.isEnabled = true
+        center.skipForwardCommand.preferredIntervals = [10]
+        center.skipForwardCommand.addTarget { _ in
+            Task { @MainActor in seek(by: 10) }
+            return .success
+        }
+        center.skipBackwardCommand.isEnabled = true
+        center.skipBackwardCommand.preferredIntervals = [10]
+        center.skipBackwardCommand.addTarget { _ in
+            Task { @MainActor in seek(by: -10) }
+            return .success
+        }
+        center.changePlaybackPositionCommand.isEnabled = true
+        center.changePlaybackPositionCommand.addTarget { event in
+            guard let posEvent = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
+            let target = posEvent.positionTime
+            Task { @MainActor in
+                controller.seek(to: target)
+                updateNowPlayingInfo()
+            }
+            return .success
+        }
+    }
+
+    private func tearDownRemoteCommandCenter() {
+        let center = MPRemoteCommandCenter.shared()
+        center.playCommand.removeTarget(nil)
+        center.pauseCommand.removeTarget(nil)
+        center.togglePlayPauseCommand.removeTarget(nil)
+        center.skipForwardCommand.removeTarget(nil)
+        center.skipBackwardCommand.removeTarget(nil)
+        center.changePlaybackPositionCommand.removeTarget(nil)
+    }
+
+    private func setupAudioInterruptionObserver() {
+        if let existing = interruptionObserver {
+            NotificationCenter.default.removeObserver(existing)
+        }
+        interruptionObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: nil,
+            queue: .main
+        ) { notification in
+            guard let info = notification.userInfo,
+                  let typeRaw = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  let type = AVAudioSession.InterruptionType(rawValue: typeRaw) else { return }
+            switch type {
+            case .began:
+                if controller.isPlaying {
+                    wasPlayingBeforeInterruption = true
+                    controller.pause()
+                    updateNowPlayingInfo()
+                }
+            case .ended:
+                let optRaw = info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+                let options = AVAudioSession.InterruptionOptions(rawValue: optRaw)
+                if wasPlayingBeforeInterruption && options.contains(.shouldResume) {
+                    wasPlayingBeforeInterruption = false
+                    controller.play()
+                    updateNowPlayingInfo()
+                } else {
+                    wasPlayingBeforeInterruption = false
+                }
+            @unknown default:
+                break
+            }
+        }
     }
 
     private func updateNowPlayingInfo() {
@@ -1363,6 +1762,11 @@ public struct PlayerScreenView: View {
 
     private func cleanupPlayback() {
         UIApplication.shared.isIdleTimerDisabled = false
+        tearDownRemoteCommandCenter()
+        if let obs = interruptionObserver {
+            NotificationCenter.default.removeObserver(obs)
+            interruptionObserver = nil
+        }
         autoHideTask?.cancel()
         reportTask?.cancel()
         telemetryTask?.cancel()
@@ -1520,14 +1924,19 @@ private final class SystemVolumeAdjuster {
     weak var slider: UISlider?
 
     func currentVolume() -> Float {
-        if let slider { return slider.value }
-        return AVAudioSession.sharedInstance().outputVolume
+        let hw = AVAudioSession.sharedInstance().outputVolume
+        if hw > 0.001 || slider == nil {
+            return hw
+        }
+        return slider?.value ?? hw
     }
 
     func setVolume(_ value: Float) {
         let clamped = max(0.0, min(1.0, value))
         guard let slider else { return }
+        slider.value = clamped
         slider.setValue(clamped, animated: false)
+        slider.sendActions(for: .valueChanged)
         slider.sendActions(for: .touchUpInside)
     }
 
@@ -1542,7 +1951,8 @@ private struct HiddenSystemVolumeBridge: UIViewRepresentable {
     let adjuster: SystemVolumeAdjuster
 
     func makeUIView(context: Context) -> MPVolumeView {
-        let view = MPVolumeView(frame: .zero)
+        let view = MPVolumeView(frame: CGRect(x: 0, y: 0, width: 120, height: 32))
+        view.layoutIfNeeded()
         DispatchQueue.main.async {
             if let slider = view.subviews.first(where: { $0 is UISlider }) as? UISlider {
                 adjuster.slider = slider
@@ -1551,7 +1961,12 @@ private struct HiddenSystemVolumeBridge: UIViewRepresentable {
         return view
     }
 
-    func updateUIView(_ uiView: MPVolumeView, context: Context) {}
+    func updateUIView(_ uiView: MPVolumeView, context: Context) {
+        if adjuster.slider == nil,
+           let slider = uiView.subviews.first(where: { $0 is UISlider }) as? UISlider {
+            adjuster.slider = slider
+        }
+    }
 }
 
 /// Gracefully enables iPad Magic Keyboard shortcuts on iPadOS 17+ while maintaining full iOS/iPadOS 16.0 compatibility.

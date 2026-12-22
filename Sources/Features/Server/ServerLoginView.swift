@@ -90,6 +90,12 @@ public struct ServerLoginView: View {
 
                 SecureField("密码", text: $password)
                     .textContentType(.password)
+                    .submitLabel(.go)
+                    .onSubmit {
+                        if !isLoading && !mainRoute.isEmpty && !username.isEmpty {
+                            Task { await signIn() }
+                        }
+                    }
             }
 
             if let errorText {

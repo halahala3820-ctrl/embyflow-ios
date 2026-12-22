@@ -89,69 +89,79 @@ public struct LibraryGridView: View {
     }
 
     public var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                // Multi-dimensional Chinese filter panel
-                if showFilterPanel {
-                    filterPanel
-                } else {
-                    collapsedFilterSummary
-                }
+        VStack(spacing: 0) {
+            // Sticky pinned Chinese filter bar (always accessible while scrolling posters!)
+            if showFilterPanel {
+                filterPanel
+            } else {
+                collapsedFilterSummary
+                    .padding(.vertical, 8)
+                    .background(.bar)
+            }
 
-                if let errorText, items.isEmpty {
-                    EmbyEmptyStateView("加载失败", systemImage: "exclamationmark.triangle", description: errorText)
-                        .padding(.top, 40)
-                } else if isLoading && items.isEmpty {
-                    ProgressView(criteria.hasClientFilter ? "正在按条件筛选影片..." : "正在加载片库...")
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 60)
-                } else if !isLoading && items.isEmpty {
-                    EmbyEmptyStateView(
-                        "暂无符合筛选条件的影片",
-                        systemImage: "line.3.horizontal.decrease.circle",
-                        description: "试试放宽年份、评分或切换其他类型",
-                        actionTitle: "重置筛选"
-                    ) {
-                        criteria.reset()
-                    }
-                    .padding(.top, 40)
-                } else {
-                    if criteria.hasClientFilter {
-                        HStack(spacing: 6) {
-                            Image(systemName: "checkmark.circle.fill")
-                                .foregroundStyle(AppTheme.accent)
-                            Text("已按条件精准筛选：共匹配 \(totalCount) 部（\(summaryText)）")
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                            Spacer()
+            Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if let errorText, items.isEmpty {
+                        EmbyEmptyStateView("加载失败", systemImage: "exclamationmark.triangle", description: errorText)
+                            .padding(.top, 40)
+                    } else if isLoading && items.isEmpty {
+                        ProgressView(criteria.hasClientFilter ? "正在按条件筛选影片..." : "正在加载片库...")
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 60)
+                    } else if !isLoading && items.isEmpty {
+                        EmbyEmptyStateView(
+                            "暂无符合筛选条件的影片",
+                            systemImage: "line.3.horizontal.decrease.circle",
+                            description: "试试放宽年份、评分或切换其他类型",
+                            actionTitle: "重置筛选"
+                        ) {
+                            criteria.reset()
                         }
-                        .padding(.horizontal, horizontalPad)
-                    }
-
-                    LazyVGrid(columns: columns, spacing: 18) {
-                        ForEach(items) { item in
-                            NavigationLink(value: AppRoute.item(item.id)) {
-                                PosterCard(item: item, baseURL: appState.activeServer?.activeBaseURL ?? "", width: nil)
+                        .padding(.top, 40)
+                    } else {
+                        if criteria.hasClientFilter {
+                            HStack(spacing: 6) {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundStyle(AppTheme.accent)
+                                Text("已按条件精准筛选：共匹配 \(totalCount) 部（\(summaryText)）")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                Spacer()
+                                Button(showFilterPanel ? "收起筛选" : "展开筛选") {
+                                    withAnimation(.easeInOut(duration: 0.2)) { showFilterPanel.toggle() }
+                                }
+                                .font(.caption.weight(.medium))
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("library_poster_\(item.id)")
-                            .onAppear {
-                                if item.id == items.last?.id, hasMore, !isLoading {
-                                    Task { await loadMore() }
+                            .padding(.horizontal, horizontalPad)
+                        }
+
+                        LazyVGrid(columns: columns, spacing: 18) {
+                            ForEach(items) { item in
+                                NavigationLink(value: AppRoute.item(item.id)) {
+                                    PosterCard(item: item, baseURL: appState.activeServer?.activeBaseURL ?? "", width: nil)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("library_poster_\(item.id)")
+                                .onAppear {
+                                    if item.id == items.last?.id, hasMore, !isLoading {
+                                        Task { await loadMore() }
+                                    }
                                 }
                             }
                         }
-                    }
-                    .padding(.horizontal, horizontalPad)
-                    .padding(.bottom, 24)
+                        .padding(.horizontal, horizontalPad)
+                        .padding(.bottom, 24)
 
-                    if isLoading {
-                        ProgressView().frame(maxWidth: .infinity).padding()
+                        if isLoading {
+                            ProgressView().frame(maxWidth: .infinity).padding()
+                        }
                     }
                 }
+                .padding(.top, 12)
             }
-            .padding(.top, 8)
         }
         .navigationTitle(totalCount > 0 ? "\(activeLibrary.localizedLibraryName) (\(totalCount))" : activeLibrary.localizedLibraryName)
         .navigationBarTitleDisplayMode(.inline)
@@ -377,10 +387,27 @@ public struct SearchView: View {
     @EnvironmentObject private var appState: AppState
     @Environment(\.horizontalSizeClass) private var sizeClass
 
+    private enum SearchCategoryTab: String, CaseIterable {
+        case all = "全部"
+        case movies = "电影"
+        case series = "剧集"
+        case people = "影人"
+    }
+
     @State private var query: String = ""
     @State private var result = SmartSearchResult()
     @State private var isSearching: Bool = false
+    @State private var activeCategory: SearchCategoryTab = .all
     @State private var hotSuggestions: [String] = ["新海诚", "宫崎骏", "诺兰", "周星驰", "星际穿越", "科幻", "悬疑", "动画"]
+
+    private var filteredSearchItems: [MediaItem] {
+        switch activeCategory {
+        case .all: return result.items
+        case .movies: return result.items.filter { $0.type == "Movie" }
+        case .series: return result.items.filter { $0.type == "Series" || $0.type == "Episode" }
+        case .people: return []
+        }
+    }
 
     public init() {}
 
@@ -467,6 +494,15 @@ public struct SearchView: View {
                 .padding(.top, 80)
             } else {
                 VStack(alignment: .leading, spacing: 18) {
+                    // Chinese streaming-style result category filter bar (全部 / 电影 / 剧集 / 影人)
+                    Picker("分类", selection: $activeCategory) {
+                        ForEach(SearchCategoryTab.allCases, id: \.self) { tab in
+                            Text(tab.rawValue).tag(tab)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(.horizontal)
+
                     if let hint = result.hint {
                         HStack(spacing: 6) {
                             Image(systemName: "sparkles")
@@ -479,9 +515,9 @@ public struct SearchView: View {
                     }
 
                     // Matched Directors / Actors horizontal avatar row
-                    if !result.persons.isEmpty {
+                    if !result.persons.isEmpty && (activeCategory == .all || activeCategory == .people) {
                         VStack(alignment: .leading, spacing: 10) {
-                            Text("相关影人").font(.headline).padding(.horizontal)
+                            Text("相关影人（\(result.persons.count)）").font(.headline).padding(.horizontal)
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: 14) {
                                     ForEach(result.persons) { person in
@@ -516,13 +552,13 @@ public struct SearchView: View {
                     }
 
                     // Matched Movies & Series
-                    if !result.items.isEmpty {
+                    if !filteredSearchItems.isEmpty {
                         VStack(alignment: .leading, spacing: 10) {
-                            Text("相关影视（\(result.items.count)）")
+                            Text("相关影视（\(filteredSearchItems.count)）")
                                 .font(.headline)
                                 .padding(.horizontal)
                             LazyVGrid(columns: columns, spacing: 18) {
-                                ForEach(result.items) { item in
+                                ForEach(filteredSearchItems) { item in
                                     NavigationLink(value: AppRoute.item(item.seriesId ?? item.id)) {
                                         PosterCard(item: item, baseURL: baseURL, width: nil)
                                     }
@@ -532,6 +568,9 @@ public struct SearchView: View {
                             }
                             .padding(.horizontal)
                         }
+                    } else if activeCategory != .all {
+                        EmbyEmptyStateView("该分类下暂无匹配结果", systemImage: "film.stack")
+                            .padding(.top, 36)
                     }
                 }
                 .padding(.vertical)

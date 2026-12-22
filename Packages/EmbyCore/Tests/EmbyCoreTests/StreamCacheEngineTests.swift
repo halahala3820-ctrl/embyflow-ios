@@ -68,8 +68,17 @@ private actor ProgrammableMediaServer: HTTPTransport {
             return (Data(), resp)
         }
 
-        // Non-probe requests (bytes=0-0 is metadata probe)
-        let isMetadataProbe = (rangeHeader == "bytes=0-0")
+        // Non-probe requests (HEAD or bytes=0-0 is metadata probe)
+        let isMetadataProbe = (request.httpMethod == "HEAD" || rangeHeader == "bytes=0-0")
+        if request.httpMethod == "HEAD" {
+            let resp = HTTPURLResponse(
+                url: url,
+                statusCode: 200,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Length": "\(payload.count)", "Accept-Ranges": "bytes"]
+            )!
+            return (Data(), resp)
+        }
         if !isMetadataProbe {
             blockRequestCount += 1
             let currentNum = blockRequestCount

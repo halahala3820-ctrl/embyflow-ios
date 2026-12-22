@@ -508,9 +508,19 @@ final class EmbyCoreTests: XCTestCase {
         XCTAssertTrue(typoTokens.contains("星际"))
         XCTAssertGreaterThanOrEqual(SearchQueryNormalizer.characterOverlapRatio(query: "星际传越", target: "星际穿越"), 0.75)
 
-        // Danmaku title cleaner, Bilibili XML parser & custom /api/v2 URL builder
+        // Danmaku title cleaner, match filename builder, Bilibili XML parser & custom /api/v2 URL builder
         XCTAssertEqual(DanmakuSeasonMatcher.cleanTitleForSearch("星际穿越 (4K HDR 收藏版)"), "星际穿越")
         XCTAssertEqual(DanmakuSeasonMatcher.cleanTitleForSearch("铃芽之旅 [2022 2160p]"), "铃芽之旅")
+        XCTAssertEqual(
+            DanmakuSeasonMatcher.buildMatchFileName(title: "狂飙", year: 2023, seasonNumber: 1, episodeNumber: 1, isEpisode: true),
+            "狂飙 S01E01.mkv"
+        )
+        XCTAssertEqual(
+            DanmakuSeasonMatcher.buildMatchFileName(title: "星际穿越 (4K HDR 收藏版)", year: 2014, seasonNumber: nil, episodeNumber: nil, isEpisode: false),
+            "星际穿越 2014.mkv"
+        )
+        let skipCfg = SeriesSkipConfig(introSeconds: 90, outroSeconds: 120)
+        XCTAssertTrue(skipCfg.isActive)
 
         let sampleXML = """
         <?xml version="1.0" encoding="UTF-8"?><i><d p="12.5,1,25,16777215,1700000000,0,abc,9001,10">4K &amp; 杜比视界太震撼了</d><d p="45.0,5,25,16776960,1700000001,0,def,9002,10">前方高能</d></i>
@@ -600,18 +610,28 @@ final class EmbyCoreTests: XCTestCase {
         let hot = await client.fetchHotSearchSuggestions(profile: profile, token: auth.accessToken)
         XCTAssertGreaterThanOrEqual(hot.count, 6, "Dynamic hot search tags should be populated")
 
-        // 4. Verify Built-in Zero-Config Danmaku Auto-Match (direct China access, zero AppId)
+        // 4. Verify Danmaku Auto-Match (uses EMBY_LIVE_DANMU_URL if configured, else built-in Bilibili)
         let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("danmaku-live-\(UUID().uuidString)")
         let dmService = DanmakuService(cacheDirectory: tmpDir)
-        let cleanTitle = DanmakuSeasonMatcher.cleanTitleForSearch("星际穿越 (4K HDR 收藏版)")
-        let animes = try await dmService.searchAnime(apiBase: DanmakuService.defaultPublicAPIBase, keyword: cleanTitle)
-        XCTAssertFalse(animes.isEmpty, "Built-in danmaku auto-search for 星际穿越 must return matches")
-        if let first = animes.first {
-            let eps = try await dmService.fetchEpisodes(apiBase: DanmakuService.defaultPublicAPIBase, animeId: first.animeId)
-            XCTAssertFalse(eps.isEmpty, "Danmaku episodes must be non-empty")
+        let dmAPI = env["EMBY_LIVE_DANMU_URL"].flatMap { $0.isEmpty ? nil : $0 } ?? DanmakuService.defaultPublicAPIBase
+
+        if dmAPI != DanmakuService.builtinBilibiliSource {
+            let seriesFile = DanmakuSeasonMatcher.buildMatchFileName(title: "狂飙", year: 2023, seasonNumber: 1, episodeNumber: 1, isEpisode: true)
+            let seriesMatches = try await dmService.autoMatch(apiBase: dmAPI, fileName: seriesFile, durationSeconds: 2700)
+            XCTAssertFalse(seriesMatches.isEmpty, "Danmaku /api/v2/match must auto-match 狂飙 S01E01")
+            if let first = seriesMatches.first {
+                let comments = try await dmService.fetchComments(apiBase: dmAPI, episodeId: first.episodeId)
+                XCTAssertGreaterThan(comments.count, 500, "狂飙 S01E01 must load >500 real danmaku comments")
+            }
+        }
+
+        let rankedAnimes = try await dmService.searchAnime(apiBase: dmAPI, keyword: "星际穿越")
+        XCTAssertFalse(rankedAnimes.isEmpty, "Platform-ranked search for 星际穿越 must return results")
+        if let topAnime = rankedAnimes.first {
+            let eps = try await dmService.fetchEpisodes(apiBase: dmAPI, animeId: topAnime.animeId)
             if let ep = eps.first {
-                let comments = try await dmService.fetchComments(apiBase: DanmakuService.defaultPublicAPIBase, episodeId: ep.episodeId)
-                XCTAssertGreaterThan(comments.count, 100, "Real danmaku comments for 星际穿越 must load >100 items")
+                let richComments = try await dmService.fetchComments(apiBase: dmAPI, episodeId: ep.episodeId)
+                XCTAssertGreaterThan(richComments.count, 500, "Platform-ranked 星际穿越 source must load >500 high-density comments")
             }
         }
         try? FileManager.default.removeItem(at: tmpDir)

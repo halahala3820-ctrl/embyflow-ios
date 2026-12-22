@@ -266,7 +266,7 @@ public struct ItemDetailView: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
                             ForEach(activeSource.specBadges, id: \.self) { badge in
-                                MediaBadgePill(badge, highlighted: badge == "4K" || badge == "Dolby Vision")
+                                MediaBadgePill(badge, highlighted: badge == "4K" || badge == "杜比视界")
                             }
                             if let container = activeSource.container?.uppercased() {
                                 MediaBadgePill(container)

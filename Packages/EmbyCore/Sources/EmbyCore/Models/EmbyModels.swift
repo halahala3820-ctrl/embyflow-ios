@@ -235,7 +235,7 @@ public struct MediaSource: Codable, Identifiable, Hashable, Sendable {
             }
             let range = (v.videoRangeType ?? v.videoRange ?? "").uppercased()
             if range.contains("DOVI") || range.contains("DOLBY") {
-                badges.append("Dolby Vision")
+                badges.append("杜比视界")
             } else if range.contains("HDR") {
                 badges.append("HDR")
             }

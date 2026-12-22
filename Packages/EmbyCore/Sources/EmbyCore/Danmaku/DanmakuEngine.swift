@@ -97,6 +97,30 @@ public struct DanmakuEpisodeOption: Codable, Identifiable, Sendable {
     public let episodeTitle: String
 }
 
+public struct DanmakuMatchCandidate: Codable, Identifiable, Sendable {
+    public var id: Int { episodeId }
+    public let episodeId: Int
+    public let animeId: Int
+    public let animeTitle: String
+    public let episodeTitle: String?
+    public let typeDescription: String?
+}
+
+/// Per-series custom skip intro / outro timer (in seconds), matching Chinese video apps.
+public struct SeriesSkipConfig: Codable, Equatable, Sendable {
+    public var introSeconds: Double
+    public var outroSeconds: Double
+
+    public init(introSeconds: Double = 0, outroSeconds: Double = 0) {
+        self.introSeconds = max(0, introSeconds)
+        self.outroSeconds = max(0, outroSeconds)
+    }
+
+    public var isActive: Bool {
+        introSeconds > 0 || outroSeconds > 0
+    }
+}
+
 /// Computes stable season keys, episode offsets for manual danmaku matches,
 /// and multi-delimiter blocked keyword parsing (absorbing embymini/danmaku.rs).
 public enum DanmakuSeasonMatcher {
@@ -145,6 +169,26 @@ public enum DanmakuSeasonMatcher {
             .replacingOccurrences(of: "  ", with: " ")
             .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "-·.:：")))
         return cleaned.isEmpty ? raw.trimmingCharacters(in: .whitespacesAndNewlines) : cleaned
+    }
+
+    /// Builds a clean synthetic filename for `POST /api/v2/match` (e.g. "狂飙 S01E01.mkv" or "星际穿越 (2014).mkv").
+    public static func buildMatchFileName(
+        title: String,
+        year: Int?,
+        seasonNumber: Int?,
+        episodeNumber: Int?,
+        isEpisode: Bool
+    ) -> String {
+        let clean = cleanTitleForSearch(title)
+        if isEpisode {
+            let s = max(1, seasonNumber ?? 1)
+            let e = max(1, episodeNumber ?? 1)
+            return String(format: "%@ S%02dE%02d.mkv", clean, s, e)
+        }
+        if let year, year > 1900 {
+            return "\(clean) \(year).mkv"
+        }
+        return "\(clean).mkv"
     }
 
     /// Splits user-entered blocked words separated by newlines, English commas, or Chinese commas.
@@ -332,11 +376,13 @@ public struct DanmakuLaneScheduler: Sendable {
 }
 
 /// Network client & 24h file cache supporting BOTH:
-/// 1. Built-in zero-config China-direct auto-danmaku engine (`builtin://bilibili`) — works immediately with no VPN/AppId.
-/// 2. Any custom DanDanPlay `/api/v2` compatible server (e.g. self-hosted `danmu_api`).
+/// 1. Any DanDanPlay `/api/v2` compatible aggregator (such as `danmu_api` multi-platform iQIYI+Tencent+Youku+Bilibili).
+/// 2. Built-in China-direct Bilibili fallback (`builtin://bilibili`).
 public actor DanmakuService {
-    /// Default built-in zero-config auto-danmaku source (direct China access, zero AppId required).
+    /// Safe open default source when no custom `/api/v2` aggregator URL is injected or configured.
     public static let defaultPublicAPIBase = "builtin://bilibili"
+    /// Built-in direct Bilibili fallback preset.
+    public static let builtinBilibiliSource = "builtin://bilibili"
 
     private let cacheDirectory: URL
     private let transport: HTTPTransport
@@ -355,7 +401,52 @@ public actor DanmakuService {
     }
 
     private func isBuiltinSource(_ apiBase: String) -> Bool {
-        apiBase.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == Self.defaultPublicAPIBase
+        apiBase.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == Self.builtinBilibiliSource
+    }
+
+    /// One-shot `/api/v2/match` automatic episode matcher (works accurately for both Movies and Series episodes).
+    public func autoMatch(
+        apiBase: String,
+        fileName: String,
+        durationSeconds: Double
+    ) async throws -> [DanmakuMatchCandidate] {
+        guard !isBuiltinSource(apiBase),
+              let url = buildURL(apiBase: apiBase, path: "/match") else {
+            return []
+        }
+        let payload: [String: Any] = [
+            "fileName": fileName,
+            "fileHash": "00000000000000000000000000000000",
+            "fileSize": 0,
+            "videoDuration": max(0, Int(durationSeconds.rounded())),
+            "matchMode": "fileNameOnly"
+        ]
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.httpBody = try JSONSerialization.data(withJSONObject: payload)
+
+        let (data, http) = try await transport.send(req)
+        guard (200...299).contains(http.statusCode) else { return [] }
+        struct MatchResp: Decodable {
+            let isMatched: Bool?
+            let matches: [DanmakuMatchCandidate]?
+        }
+        let decoded = try? JSONDecoder().decode(MatchResp.self, from: data)
+        let raw = decoded?.matches ?? []
+        return raw.sorted { Self.sourcePriority(for: $0.animeTitle) > Self.sourcePriority(for: $1.animeTitle) }
+    }
+
+    private static func sourcePriority(for title: String) -> Int {
+        let lower = title.lowercased()
+        if lower.contains("bilibili") || lower.contains("bili") { return 50 }
+        if lower.contains("tencent") || lower.contains("qq") { return 45 }
+        if lower.contains("iqiyi") || lower.contains("qiyi") { return 45 }
+        if lower.contains("youku") { return 40 }
+        if lower.contains("mango") || lower.contains("mgtv") { return 35 }
+        if lower.contains("migu") { return 10 }
+        return 25
     }
 
     private func bilibiliRequest(url: URL) -> URLRequest {
@@ -379,7 +470,8 @@ public actor DanmakuService {
         }
         let (data, _) = try await transport.send(URLRequest(url: url))
         struct Resp: Decodable { let animes: [DanmakuAnimeSearchResult]? }
-        return (try? JSONDecoder().decode(Resp.self, from: data).animes) ?? []
+        let raw = (try? JSONDecoder().decode(Resp.self, from: data).animes) ?? []
+        return raw.sorted { Self.sourcePriority(for: $0.animeTitle) > Self.sourcePriority(for: $1.animeTitle) }
     }
 
     public func fetchEpisodes(apiBase: String, animeId: Int) async throws -> [DanmakuEpisodeOption] {
@@ -480,10 +572,13 @@ public actor DanmakuService {
                 let cleanTitle = Self.stripHTMLTags(entry.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !cleanTitle.isEmpty else { continue }
                 let normTitle = SearchQueryNormalizer.normalize(cleanTitle)
-                var score = 100
-                if normTitle == normQ { score = 1000 }
-                else if normTitle.hasPrefix(normQ) { score = 800 }
-                else if normTitle.contains(normQ) { score = 600 }
+                // Strict title similarity gate: prevents false positives like "狂飙" -> "弹速狂飙" or "三体" -> "体内怪物"
+                let isExact = normTitle == normQ
+                let isPrefix = normTitle.hasPrefix(normQ) && normTitle.count <= normQ.count + 6
+                let isContained = normQ.count >= 3 && normTitle.contains(normQ)
+                guard isExact || isPrefix || isContained else { continue }
+
+                var score = isExact ? 1000 : (isPrefix ? 820 : 640)
                 // Strongly prefer entries that already have released episodes
                 if (entry.eps?.count ?? 0) > 0 { score += 250 }
                 let item = DanmakuAnimeSearchResult(

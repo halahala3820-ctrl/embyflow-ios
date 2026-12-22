@@ -91,18 +91,41 @@ public actor LocalStreamProxy {
 
     // MARK: - Loopback HTTP/1.1 Serving
 
-    private func handleConnection(_ connection: NWConnection) {
-        connection.start(queue: DispatchQueue(label: "com.embyflow.streamproxy.conn"))
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 16_384) { [weak self] data, _, _, error in
-            guard let self, let data, error == nil else {
-                connection.cancel()
-                return
-            }
-            Task { await self.processHTTPRequest(data: data, connection: connection) }
+    private final class ConnectionCancelBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cancelled = false
+        var isCancelled: Bool {
+            lock.lock(); defer { lock.unlock() }
+            return cancelled
+        }
+        func markCancelled() {
+            lock.lock(); defer { lock.unlock() }
+            cancelled = true
         }
     }
 
-    private func processHTTPRequest(data: Data, connection: NWConnection) async {
+    private func handleConnection(_ connection: NWConnection) {
+        let cancelBox = ConnectionCancelBox()
+        connection.stateUpdateHandler = { state in
+            switch state {
+            case .cancelled, .failed:
+                cancelBox.markCancelled()
+            default:
+                break
+            }
+        }
+        connection.start(queue: DispatchQueue(label: "com.embyflow.streamproxy.conn"))
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 16_384) { [weak self] data, _, _, error in
+            guard let self, let data, error == nil else {
+                cancelBox.markCancelled()
+                connection.cancel()
+                return
+            }
+            Task { await self.processHTTPRequest(data: data, connection: connection, cancelBox: cancelBox) }
+        }
+    }
+
+    private func processHTTPRequest(data: Data, connection: NWConnection, cancelBox: ConnectionCancelBox) async {
         guard let raw = String(data: data, encoding: .utf8),
               let firstLine = raw.components(separatedBy: "\r\n").first else {
             sendSimpleResponse(connection: connection, status: "400 Bad Request")
@@ -132,6 +155,7 @@ public actor LocalStreamProxy {
 
         do {
             let meta = try await engine.ensureMetadata(streamKey: key)
+            guard !cancelBox.isCancelled else { return }
             guard let range = HTTPRangeSpec.parse(rangeHeader, totalLength: meta.totalLength) else {
                 sendSimpleResponse(
                     connection: connection,
@@ -161,13 +185,14 @@ public actor LocalStreamProxy {
                 return
             }
 
-            // Stream block-by-block through StreamCacheEngine (cached, deduplicated, hedged & prefetched)
+            // Stream block-by-block through StreamCacheEngine; exit immediately if player cancels socket on seek!
             let blockSize: Int64 = 2 * 1024 * 1024
             var cursor = range.start
-            while cursor <= range.end {
+            while cursor <= range.end && !cancelBox.isCancelled {
                 let blockIdx = Int(cursor / blockSize)
                 let blockStart = Int64(blockIdx) * blockSize
                 let blockData = try await engine.loadBlock(index: blockIdx, streamKey: key, triggerPrefetch: true)
+                if cancelBox.isCancelled { break }
                 let offset = Int(cursor - blockStart)
                 let available = blockData.count - offset
                 if available <= 0 { break }
@@ -177,8 +202,10 @@ public actor LocalStreamProxy {
             }
             connection.cancel()
         } catch {
-            await diagnostics.log(.warn, category: "Proxy", "代理响应失败：\(error.localizedDescription)")
-            sendSimpleResponse(connection: connection, status: "502 Bad Gateway")
+            if !cancelBox.isCancelled {
+                await diagnostics.log(.warn, category: "Proxy", "代理响应失败：\(error.localizedDescription)")
+                sendSimpleResponse(connection: connection, status: "502 Bad Gateway")
+            }
         }
     }
 

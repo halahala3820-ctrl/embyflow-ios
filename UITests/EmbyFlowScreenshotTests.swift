@@ -120,7 +120,10 @@ final class EmbyFlowScreenshotTests: XCTestCase {
         sleep(1)
         snap("05_Player_Landscape")
 
-        // Open Display / Brightness & Volume drawer and assert visible sliders + 4 aspect modes
+        // Verify in-player clarity switcher pill exists when multi-version sources are available
+        XCTAssertTrue(app.buttons["player_clarity_menu"].waitForExistence(timeout: 3), "In-player clarity/version switcher must exist")
+
+        // Open Display / Brightness & Volume drawer and assert visible sliders + 4 aspect modes + custom skip intro/outro
         let displayBtn = app.buttons["player_display_button"].firstMatch
         XCTAssertTrue(displayBtn.waitForExistence(timeout: 4), "Player display/brightness/volume button must exist")
         displayBtn.tap()
@@ -128,6 +131,7 @@ final class EmbyFlowScreenshotTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["屏幕亮度"].waitForExistence(timeout: 3), "Brightness slider label must be visible")
         XCTAssertTrue(app.staticTexts["媒体音量"].waitForExistence(timeout: 3), "Volume slider label must be visible")
         XCTAssertTrue(app.buttons["铺满屏幕"].waitForExistence(timeout: 3), "Stretch aspect mode button must be visible")
+        XCTAssertTrue(app.staticTexts["自定义跳过片头 / 片尾（本剧记忆）"].waitForExistence(timeout: 3), "Custom skip intro/outro section must be visible")
         snap("06_Player_Drawer")
     }
 }

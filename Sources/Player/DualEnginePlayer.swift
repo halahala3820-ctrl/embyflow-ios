@@ -120,7 +120,8 @@ public final class DualEngineController: ObservableObject {
         externalSubtitleURL: URL?,
         fallbackDuration: Double
     ) {
-        stopInternal()
+        let reuseMPV = (activeEngine == .mpvKit && engine == .mpvKit && mpvHost != nil)
+        stopInternal(pauseMPV: !reuseMPV)
         activeEngine = engine
         duration = max(1, fallbackDuration)
         currentTime = max(0, startSeconds)
@@ -236,6 +237,10 @@ public final class DualEngineController: ObservableObject {
         }
     }
 
+    public func setSubtitleAppearance(scale: Double, delay: Double, bottomPos: Int) {
+        mpvHost?.setSubtitleAppearance(scale: scale, delay: delay, bottomPos: bottomPos)
+    }
+
     public func startPiPIfAvailable() {
         if activeEngine == .avPlayer, pipController?.isPictureInPicturePossible == true {
             pipController?.startPictureInPicture()
@@ -311,7 +316,7 @@ public final class DualEngineController: ObservableObject {
         }
     }
 
-    private func stopInternal() {
+    private func stopInternal(pauseMPV: Bool = true) {
         if let obs = avTimeObserver {
             avPlayer.removeTimeObserver(obs)
             avTimeObserver = nil
@@ -322,8 +327,10 @@ public final class DualEngineController: ObservableObject {
         }
         avPlayer.pause()
         avPlayer.replaceCurrentItem(with: nil)
-        mpvHost?.setPaused(true)
-        isPlaying = false
+        if pauseMPV {
+            mpvHost?.setPaused(true)
+            isPlaying = false
+        }
     }
 
     fileprivate func ensureMPVHost() -> MPVEngineHost {
@@ -369,7 +376,11 @@ fileprivate final class MPVEngineHost: NSObject, @unchecked Sendable {
     #if canImport(Libmpv)
     private var mpv: OpaquePointer?
     private var pendingLoad: (() -> Void)?
+    private var pendingExternalSubtitleURL: URL?
     private var currentAspectMode: VideoAspectMode = .fit
+    private var currentSubScale: Double = 1.0
+    private var currentSubDelay: Double = 0.0
+    private var currentSubPos: Int = 96
     #endif
 
     init(onUpdate: @escaping @Sendable (MPVEventUpdate) -> Void) {
@@ -430,6 +441,7 @@ fileprivate final class MPVEngineHost: NSObject, @unchecked Sendable {
             }
 
             self.applyAspectModeLocked(self.currentAspectMode, handle: handle)
+            self.applySubtitleAppearanceLocked(handle: handle)
 
             mpv_observe_property(handle, 1, "time-pos", MPV_FORMAT_DOUBLE)
             mpv_observe_property(handle, 2, "duration", MPV_FORMAT_DOUBLE)
@@ -489,6 +501,7 @@ fileprivate final class MPVEngineHost: NSObject, @unchecked Sendable {
                 mpv_set_property_string(handle, "aid", audioId.map(String.init) ?? "auto")
                 mpv_set_property_string(handle, "sid", subtitleId.map(String.init) ?? "no")
                 self.applyAspectModeLocked(self.currentAspectMode, handle: handle)
+            self.applySubtitleAppearanceLocked(handle: handle)
 
                 var speed = Double(rate)
                 mpv_set_property(handle, "speed", MPV_FORMAT_DOUBLE, &speed)
@@ -497,10 +510,9 @@ fileprivate final class MPVEngineHost: NSObject, @unchecked Sendable {
                 mpv_set_property(handle, "pause", MPV_FORMAT_FLAG, &flag)
                 self.onUpdate(.paused(false))
 
+                // Defer external `sub-add` until `MPV_EVENT_FILE_LOADED` so libmpv never discards it!
+                self.pendingExternalSubtitleURL = externalSubtitleURL
                 self.runCommand(["loadfile", url.absoluteString, "replace"])
-                if let extSub = externalSubtitleURL {
-                    self.runCommand(["sub-add", extSub.absoluteString, "select"])
-                }
             }
 
             if self.mpv != nil {
@@ -602,12 +614,37 @@ fileprivate final class MPVEngineHost: NSObject, @unchecked Sendable {
         #endif
     }
 
+    func setSubtitleAppearance(scale: Double, delay: Double, bottomPos: Int) {
+        #if canImport(Libmpv)
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.currentSubScale = min(2.0, max(0.5, scale))
+            self.currentSubDelay = min(10.0, max(-10.0, delay))
+            self.currentSubPos = min(100, max(70, bottomPos))
+            guard let handle = self.mpv else { return }
+            self.applySubtitleAppearanceLocked(handle: handle)
+        }
+        #endif
+    }
+
+    #if canImport(Libmpv)
+    private func applySubtitleAppearanceLocked(handle: OpaquePointer) {
+        var scale = currentSubScale
+        var delay = currentSubDelay
+        var pos = Int64(currentSubPos)
+        mpv_set_property(handle, "sub-scale", MPV_FORMAT_DOUBLE, &scale)
+        mpv_set_property(handle, "sub-delay", MPV_FORMAT_DOUBLE, &delay)
+        mpv_set_property(handle, "sub-pos", MPV_FORMAT_INT64, &pos)
+    }
+    #endif
+
     func destroy() {
         NotificationCenter.default.removeObserver(self)
         #if canImport(Libmpv)
         queue.async { [weak self] in
             guard let self, let handle = self.mpv else { return }
             self.mpv = nil
+            self.pendingExternalSubtitleURL = nil
             mpv_set_wakeup_callback(handle, nil, nil)
             mpv_terminate_destroy(handle)
         }
@@ -674,6 +711,10 @@ fileprivate final class MPVEngineHost: NSObject, @unchecked Sendable {
                 if event.event_id == MPV_EVENT_NONE { break }
 
                 if event.event_id == MPV_EVENT_FILE_LOADED || event.event_id == MPV_EVENT_PLAYBACK_RESTART {
+                    if event.event_id == MPV_EVENT_FILE_LOADED, let extSub = self.pendingExternalSubtitleURL {
+                        self.pendingExternalSubtitleURL = nil
+                        self.runCommand(["sub-add", extSub.absoluteString, "select"])
+                    }
                     var pausedFlag: Int32 = 0
                     if mpv_get_property(handle, "pause", MPV_FORMAT_FLAG, &pausedFlag) >= 0 {
                         self.onUpdate(.paused(pausedFlag != 0))

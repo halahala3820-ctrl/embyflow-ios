@@ -47,10 +47,29 @@ public final class AppState: ObservableObject {
     @Published public var preferLocalCacheProxy: Bool = true
     @Published public var autoSkipIntro: Bool = false
 
-    @Published public var danmakuAPIURL: String = DanmakuService.defaultPublicAPIBase
+    /// Resolves the build-time secret-injected danmaku API URL from `Info.plist`,
+    /// falling back cleanly to the built-in zero-config source when none is injected.
+    public static var defaultDanmakuAPIURL: String {
+        if let injected = Bundle.main.object(forInfoDictionaryKey: "EmbyFlowDefaultDanmakuAPI") as? String {
+            let trimmed = injected.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty && !trimmed.contains("$(") {
+                return trimmed
+            }
+        }
+        return DanmakuService.defaultPublicAPIBase
+    }
+
+    @Published public var danmakuAPIURL: String = AppState.defaultDanmakuAPIURL
     @Published public var danmakuStyle: DanmakuStyle = DanmakuStyle()
     @Published public var danmakuSeasonPicks: [String: DanmakuSeasonPick] = [:]
-    private var hasMigratedDefaultDanmaku: Bool = false
+    private var danmakuMigrationVersion: Int = 3
+
+    /// Subtitle styling preferences (MPVKit font scale & vertical bottom offset)
+    @Published public var subtitleScale: Double = 1.0
+    @Published public var subtitleBottomPos: Int = 96
+
+    /// Per-series custom skip intro / skip outro durations (seconds), matching Chinese streaming apps.
+    @Published public var seriesSkipConfigs: [String: SeriesSkipConfig] = [:]
 
     /// Preferred audio & subtitle languages carried over automatically across episodes.
     @Published public var preferredAudioLanguage: String?
@@ -243,6 +262,15 @@ public final class AppState: ObservableObject {
         persistState()
     }
 
+    public func saveSeriesSkipConfig(_ config: SeriesSkipConfig, forSeriesKey key: String) {
+        if config.isActive {
+            seriesSkipConfigs[key] = config
+        } else {
+            seriesSkipConfigs.removeValue(forKey: key)
+        }
+        persistState()
+    }
+
     public func persistState() {
         struct Persisted: Codable {
             let servers: [ServerProfile]
@@ -259,7 +287,10 @@ public final class AppState: ObservableObject {
             let subtitlesDisabled: Bool?
             let searchHistory: [String]?
             let appearanceMode: AppAppearanceMode?
-            let hasMigratedDefaultDanmaku: Bool?
+            let danmakuMigrationVersion: Int?
+            let subtitleScale: Double?
+            let subtitleBottomPos: Int?
+            let seriesSkipConfigs: [String: SeriesSkipConfig]?
         }
 
         let model = Persisted(
@@ -277,7 +308,10 @@ public final class AppState: ObservableObject {
             subtitlesDisabled: subtitlesDisabled,
             searchHistory: searchHistory,
             appearanceMode: appearanceMode,
-            hasMigratedDefaultDanmaku: true
+            danmakuMigrationVersion: 3,
+            subtitleScale: subtitleScale,
+            subtitleBottomPos: subtitleBottomPos,
+            seriesSkipConfigs: seriesSkipConfigs
         )
         if let data = try? JSONEncoder().encode(model) {
             UserDefaults.standard.set(data, forKey: defaultsKey)
@@ -303,7 +337,10 @@ public final class AppState: ObservableObject {
             let subtitlesDisabled: Bool?
             let searchHistory: [String]?
             let appearanceMode: AppAppearanceMode?
-            let hasMigratedDefaultDanmaku: Bool?
+            let danmakuMigrationVersion: Int?
+            let subtitleScale: Double?
+            let subtitleBottomPos: Int?
+            let seriesSkipConfigs: [String: SeriesSkipConfig]?
         }
 
         guard let data = UserDefaults.standard.data(forKey: defaultsKey),
@@ -316,13 +353,14 @@ public final class AppState: ObservableObject {
         self.videoCacheLimitGB = model.videoCacheLimitGB
         self.preferLocalCacheProxy = model.preferLocalCacheProxy
         self.autoSkipIntro = model.autoSkipIntro
-        self.hasMigratedDefaultDanmaku = model.hasMigratedDefaultDanmaku ?? false
-        if !self.hasMigratedDefaultDanmaku && model.danmakuAPIURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            self.danmakuAPIURL = DanmakuService.defaultPublicAPIBase
-            self.hasMigratedDefaultDanmaku = true
+        let prevMig = model.danmakuMigrationVersion ?? 0
+        let savedDanmu = model.danmakuAPIURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if prevMig < 3 && (savedDanmu.isEmpty || savedDanmu == DanmakuService.builtinBilibiliSource || savedDanmu.contains("ddplay-api.7o7o.cc")) {
+            self.danmakuAPIURL = AppState.defaultDanmakuAPIURL
         } else {
             self.danmakuAPIURL = model.danmakuAPIURL
         }
+        self.danmakuMigrationVersion = 3
         self.danmakuStyle = model.danmakuStyle
         self.danmakuSeasonPicks = model.danmakuSeasonPicks
         self.preferredAudioLanguage = model.preferredAudioLanguage
@@ -330,5 +368,8 @@ public final class AppState: ObservableObject {
         self.subtitlesDisabled = model.subtitlesDisabled ?? false
         self.searchHistory = model.searchHistory ?? []
         self.appearanceMode = model.appearanceMode ?? .system
+        self.subtitleScale = model.subtitleScale ?? 1.0
+        self.subtitleBottomPos = model.subtitleBottomPos ?? 96
+        self.seriesSkipConfigs = model.seriesSkipConfigs ?? [:]
     }
 }
