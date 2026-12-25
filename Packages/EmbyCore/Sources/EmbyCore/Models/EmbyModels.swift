@@ -207,7 +207,7 @@ public struct MediaSource: Codable, Identifiable, Hashable, Sendable {
         let enhancedContainers: Set<String> = ["mkv", "webm", "avi", "flv", "ts", "m2ts", "rmvb", "wmv"]
         if enhancedContainers.contains(c) { return true }
 
-        let enhancedVideo: Set<String> = ["vp8", "vp9", "av1", "mpeg2video", "vc1"]
+        let enhancedVideo: Set<String> = ["vp8", "vp9", "av1", "mpeg2video", "vc1", "hevc", "h265"]
         if videoStreams.contains(where: { stream in
             if enhancedVideo.contains((stream.codec ?? "").lowercased()) {
                 return true
@@ -218,7 +218,7 @@ public struct MediaSource: Codable, Identifiable, Hashable, Sendable {
             return true
         }
 
-        let enhancedAudio: Set<String> = ["dts", "dca", "truehd", "flac", "opus", "vorbis"]
+        let enhancedAudio: Set<String> = ["dts", "dca", "truehd", "flac", "opus", "vorbis", "eac3", "ac3"]
         if audioStreams.contains(where: { enhancedAudio.contains(($0.codec ?? "").lowercased()) }) {
             return true
         }

@@ -43,6 +43,7 @@ public final class AppState: ObservableObject {
 
     @Published public var appearanceMode: AppAppearanceMode = .dark
     @Published public var preferredEngine: PlaybackEnginePreference = .auto
+    @Published public var preferredRenderBackend: MPVRenderBackend = .metal
     @Published public var videoCacheLimitGB: Double = 2.0
     @Published public var preferLocalCacheProxy: Bool = true
     /// Multi-TCP concurrent sliding-window threads (0 = direct single stream, 4 / 8 / 12 = parallel 512KB TCP threads).
@@ -357,6 +358,7 @@ public final class AppState: ObservableObject {
             let watchHistory: [WatchHistoryEntry]?
             let proxyMigrationVersion: Int?
             let streamConcurrency: Int?
+            let preferredRenderBackend: MPVRenderBackend?
         }
 
         let model = Persisted(
@@ -383,7 +385,8 @@ public final class AppState: ObservableObject {
             allowBackgroundAudio: allowBackgroundAudio,
             watchHistory: watchHistory,
             proxyMigrationVersion: 2,
-            streamConcurrency: streamConcurrency
+            streamConcurrency: streamConcurrency,
+            preferredRenderBackend: preferredRenderBackend
         )
         if let data = try? JSONEncoder().encode(model) {
             UserDefaults.standard.set(data, forKey: defaultsKey)
@@ -420,6 +423,7 @@ public final class AppState: ObservableObject {
             let watchHistory: [WatchHistoryEntry]?
             let proxyMigrationVersion: Int?
             let streamConcurrency: Int?
+            let preferredRenderBackend: MPVRenderBackend?
         }
 
         guard let data = UserDefaults.standard.data(forKey: defaultsKey),
@@ -429,6 +433,7 @@ public final class AppState: ObservableObject {
         self.servers = model.servers
         self.activeServerId = model.activeServerId
         self.preferredEngine = model.preferredEngine
+        self.preferredRenderBackend = model.preferredRenderBackend ?? .metal
         self.videoCacheLimitGB = model.videoCacheLimitGB
         let prevProxyMig = model.proxyMigrationVersion ?? 0
         if prevProxyMig < 2 {

@@ -21,6 +21,9 @@ on:
           - macos-15-intel
           - macos-14
 
+permissions:
+  contents: write
+
 jobs:
   build-and-package:
     runs-on: ${{ inputs.runner || 'macos-15' }}
@@ -57,6 +60,7 @@ jobs:
         run: |
           mkdir -p Resources
           xcodegen generate
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${{ github.run_number }}" Resources/Info.plist || true
           if [ -n "$SECRET_DANMAKU_API" ] && [ -f "Resources/Info.plist" ]; then
             /usr/libexec/PlistBuddy -c "Set :EmbyFlowDefaultDanmakuAPI $SECRET_DANMAKU_API" Resources/Info.plist \
               || /usr/libexec/PlistBuddy -c "Add :EmbyFlowDefaultDanmakuAPI string $SECRET_DANMAKU_API" Resources/Info.plist
@@ -92,6 +96,54 @@ jobs:
           name: EmbyFlow-unsigned-ipa
           path: ${{ steps.root.outputs.dir }}/build/EmbyFlow-unsigned.ipa
           retention-days: 30
+
+      - name: Publish GitHub Release & AltStore/SideStore Source JSON
+        if: github.ref == 'refs/heads/main'
+        working-directory: ${{ steps.root.outputs.dir }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          IPA_PATH="build/EmbyFlow-unsigned.ipa"
+          IPA_SIZE=$(stat -f%z "$IPA_PATH")
+          BUILD_NUM="${{ github.run_number }}"
+          DATE_ISO=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          COMMIT_MSG=$(git log -1 --pretty=%s)
+          cat > build/altstore-source.json <<EOF
+          {
+            "name": "极影 (EmbyFlow) 官方更新源",
+            "identifier": "com.embyflow.source",
+            "subtitle": "iPhone & iPad 原生 4K 影院客户端",
+            "sourceURL": "https://github.com/${{ github.repository }}/releases/download/latest/altstore-source.json",
+            "apps": [
+              {
+                "name": "极影",
+                "bundleIdentifier": "com.embyflow.ios",
+                "developerName": "EmbyFlow",
+                "subtitle": "原生 4K HDR / 杜比视界 / 弹幕 / 多线程加速客户端",
+                "localizedDescription": "极影是一款专为 iPhone 与 iPad 打造的原生 Emby 观影客户端，支持 4K HDR、多平台自动弹幕、8/12 线程并发传输加速、Metal/OpenGL 双渲染切换与智能模糊搜片。",
+                "tintColor": "#0D85FF",
+                "versions": [
+                  {
+                    "version": "0.1.${BUILD_NUM}",
+                    "buildVersion": "${BUILD_NUM}",
+                    "date": "${DATE_ISO}",
+                    "localizedDescription": "Build ${BUILD_NUM}: ${COMMIT_MSG}",
+                    "downloadURL": "https://github.com/${{ github.repository }}/releases/download/latest/EmbyFlow-unsigned.ipa",
+                    "size": ${IPA_SIZE},
+                    "minOSVersion": "16.0"
+                  }
+                ]
+              }
+            ]
+          }
+          EOF
+          gh release delete latest --yes || true
+          git tag -f latest
+          git push -f origin latest
+          gh release create latest "$IPA_PATH" build/altstore-source.json \
+            --title "极影 Build ${BUILD_NUM}" \
+            --notes "Build ${BUILD_NUM} (${DATE_ISO}): ${COMMIT_MSG}" \
+            --latest
 
       - name: Capture iPhone 14, iPhone 16 Pro & iPad Pro Simulator Screenshots
         if: ${{ github.event.inputs.capture_screenshots != 'false' }}

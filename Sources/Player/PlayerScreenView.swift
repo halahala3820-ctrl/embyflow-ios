@@ -449,6 +449,7 @@ public struct PlayerScreenView: View {
             UIApplication.shared.isIdleTimerDisabled = true
             try? AVAudioSession.sharedInstance().setActive(true)
             controller.allowBackgroundAudio = appState.allowBackgroundAudio
+            controller.setPreferredRenderBackend(appState.preferredRenderBackend)
             brightnessValue = Double(UIScreen.main.brightness)
             volumeValue = Double(volumeAdjuster.currentVolume())
             controller.setSubtitleAppearance(
@@ -1229,6 +1230,27 @@ public struct PlayerScreenView: View {
                                     .font(.caption.monospacedDigit())
                                     .foregroundStyle(.white.opacity(0.9))
 
+                                if controller.activeEngine == .mpvKit {
+                                    HStack(spacing: 6) {
+                                        Text("渲染模式").font(.caption2).foregroundStyle(.secondary)
+                                        Spacer()
+                                        ForEach(MPVRenderBackend.allCases) { backend in
+                                            let active = controller.activeRenderBackend == backend
+                                            Button(backend == .metal ? "Metal 高清" : "OpenGL 防黑屏") {
+                                                appState.preferredRenderBackend = backend
+                                                appState.persistState()
+                                                controller.setPreferredRenderBackend(backend)
+                                                showTransientHint("已切至 \(backend.shortLabel) 渲染，正在恢复画面...")
+                                            }
+                                            .font(.caption2.weight(.semibold))
+                                            .padding(.horizontal, 9)
+                                            .padding(.vertical, 4)
+                                            .background(active ? AppTheme.accent : Color.white.opacity(0.12), in: Capsule())
+                                            .buttonStyle(.plain)
+                                        }
+                                    }
+                                }
+
                                 HStack(spacing: 6) {
                                     Text("传输加速").font(.caption2).foregroundStyle(.secondary)
                                     Spacer()
@@ -1247,6 +1269,20 @@ public struct PlayerScreenView: View {
                                         .background(active ? AppTheme.accent : Color.white.opacity(0.12), in: Capsule())
                                         .buttonStyle(.plain)
                                     }
+                                }
+
+                                if !controller.recentMPVWarnings.isEmpty {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("底层渲染诊断").font(.caption2).foregroundStyle(.yellow)
+                                        ForEach(Array(controller.recentMPVWarnings.suffix(3).enumerated()), id: \.offset) { _, line in
+                                            Text(line)
+                                                .font(.system(size: 10, design: .monospaced))
+                                                .foregroundStyle(.white.opacity(0.72))
+                                                .lineLimit(2)
+                                        }
+                                    }
+                                    .padding(8)
+                                    .background(Color.black.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
                                 }
 
                                 Text("手势提示：左半屏上下滑调亮度 · 右半屏上下滑调音量 · 长按 0.5 秒倍速")

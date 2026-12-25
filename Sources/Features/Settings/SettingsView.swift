@@ -15,6 +15,9 @@ public struct SettingsView: View {
     @State private var danmakuBytes: UInt64 = 0
     @State private var snapshotBytes: UInt64 = 0
     @State private var blockedWordsText: String = ""
+    @State private var isCheckingUpdate: Bool = false
+    @State private var latestRelease: AppReleaseInfo?
+    @State private var updateStatusMessage: String?
 
     public init() {}
 
@@ -253,6 +256,13 @@ public struct SettingsView: View {
                 }
                 .onChange(of: appState.preferredEngine) { _ in appState.persistState() }
 
+                Picker("视频渲染模式", selection: $appState.preferredRenderBackend) {
+                    ForEach(MPVRenderBackend.allCases) { backend in
+                        Text(backend.rawValue).tag(backend)
+                    }
+                }
+                .onChange(of: appState.preferredRenderBackend) { _ in appState.persistState() }
+
                 Picker("多线程网络加速", selection: $appState.streamConcurrency) {
                     Text("关闭（单线直连）").tag(0)
                     Text("4 线程加速").tag(4)
@@ -381,6 +391,77 @@ public struct SettingsView: View {
                 }
             }
 
+            // MARK: 5.5 App Updates & SideStore / AltStore Direct Source
+            Section {
+                LabeledContent("当前版本", value: AppUpdateService.currentVersionLabel)
+
+                Button {
+                    Task { await checkForAppUpdate() }
+                } label: {
+                    HStack {
+                        Label("检查云端新版本", systemImage: "arrow.triangle.2.circlepath.circle")
+                        Spacer()
+                        if isCheckingUpdate {
+                            ProgressView()
+                        }
+                    }
+                }
+                .disabled(isCheckingUpdate)
+
+                if let msg = updateStatusMessage {
+                    Text(msg)
+                        .font(.caption)
+                        .foregroundStyle(latestRelease?.hasNewerBuild == true ? AppTheme.accent : .secondary)
+                }
+
+                if let info = latestRelease {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("\(info.title)（\(info.publishedAt)）")
+                            .font(.subheadline.weight(.semibold))
+                        Text(info.notes)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(3)
+                        HStack(spacing: 8) {
+                            if let sideURL = AppUpdateService.sideStoreSubscribeURL {
+                                Link("SideStore 更新", destination: sideURL)
+                                    .font(.caption.weight(.semibold))
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
+                            }
+                            if let altURL = AppUpdateService.altStoreSubscribeURL {
+                                Link("AltStore 更新", destination: altURL)
+                                    .font(.caption.weight(.semibold))
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                            }
+                            Link("下载 IPA", destination: info.ipaDownloadURL)
+                                .font(.caption.weight(.semibold))
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                } else {
+                    HStack(spacing: 10) {
+                        if let sideURL = AppUpdateService.sideStoreSubscribeURL {
+                            Link("添加到 SideStore 源", destination: sideURL)
+                                .font(.caption.weight(.semibold))
+                                .buttonStyle(.bordered)
+                        }
+                        if let altURL = AppUpdateService.altStoreSubscribeURL {
+                            Link("添加到 AltStore 源", destination: altURL)
+                                .font(.caption.weight(.semibold))
+                                .buttonStyle(.bordered)
+                        }
+                    }
+                }
+            } header: {
+                Text("应用更新")
+            } footer: {
+                Text("受苹果系统沙盒限制，iOS 应用无法静默自覆盖安装；添加 SideStore 源后可直接在 iPad 上免电脑免数据线一键更新。")
+            }
+
             // MARK: 6. Advanced & Account Exit (tucked away cleanly)
             Section {
                 NavigationLink {
@@ -401,6 +482,23 @@ public struct SettingsView: View {
             blockedWordsText = appState.danmakuStyle.blockedWords.joined(separator: ", ")
             await appState.downloads.refresh()
             await refreshCacheSizes()
+        }
+    }
+
+    private func checkForAppUpdate() async {
+        isCheckingUpdate = true
+        updateStatusMessage = nil
+        defer { isCheckingUpdate = false }
+        do {
+            let info = try await AppUpdateService.checkLatestRelease()
+            latestRelease = info
+            if info.hasNewerBuild {
+                updateStatusMessage = "发现新版本 \(info.title)，可点击下方按钮一键更新！"
+            } else {
+                updateStatusMessage = "当前已是最新正式版本（Build \(AppUpdateService.currentBuildNumber)）"
+            }
+        } catch {
+            updateStatusMessage = "检查更新失败：\(error.localizedDescription)"
         }
     }
 
