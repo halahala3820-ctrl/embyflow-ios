@@ -133,7 +133,7 @@ public final class DualEngineController: ObservableObject {
 
     // MPVKit backend controller & last load request (enables instant live Metal <-> OpenGL switching!)
     fileprivate var mpvHost: MPVEngineHost?
-    private var lastMPVLoad: (url: URL, headers: [String: String], audioId: Int?, subtitleId: Int?, externalSub: URL?, duration: Double)?
+    private var lastMPVLoad: (url: URL, headers: [String: String], audioId: Int?, subtitleId: Int?, externalSub: URL?, allowAutoSubtitle: Bool, duration: Double)?
     private var mpvPausedForCache: Bool = false
     private var mpvCoreIdle: Bool = false
     private var mpvIsPaused: Bool = false
@@ -167,6 +167,7 @@ public final class DualEngineController: ObservableObject {
             initialAudioMpvId: last.audioId,
             initialSubtitleMpvId: last.subtitleId,
             externalSubtitleURL: last.externalSub,
+            allowAutoSubtitle: last.allowAutoSubtitle,
             fallbackDuration: last.duration
         )
     }
@@ -179,6 +180,7 @@ public final class DualEngineController: ObservableObject {
         initialAudioMpvId: Int?,
         initialSubtitleMpvId: Int?,
         externalSubtitleURL: URL?,
+        allowAutoSubtitle: Bool = false,
         fallbackDuration: Double
     ) {
         let reuseMPV = (activeEngine == .mpvKit && engine == .mpvKit && mpvHost != nil && mpvHost?.backend == activeRenderBackend)
@@ -204,7 +206,7 @@ public final class DualEngineController: ObservableObject {
         switch engine {
         case .mpvKit:
             #if canImport(Libmpv)
-            lastMPVLoad = (url, headers, initialAudioMpvId, initialSubtitleMpvId, externalSubtitleURL, fallbackDuration)
+            lastMPVLoad = (url, headers, initialAudioMpvId, initialSubtitleMpvId, externalSubtitleURL, allowAutoSubtitle, fallbackDuration)
             let host = ensureMPVHost()
             isPlaying = true
             host.setAspectMode(aspectMode)
@@ -215,6 +217,7 @@ public final class DualEngineController: ObservableObject {
                 audioId: initialAudioMpvId,
                 subtitleId: initialSubtitleMpvId,
                 externalSubtitleURL: externalSubtitleURL,
+                allowAutoSubtitle: allowAutoSubtitle,
                 rate: playbackRate,
                 hwdecEnabled: isHardwareDecodeEnabled
             )
@@ -518,6 +521,7 @@ fileprivate final class MPVEngineHost: NSObject, @unchecked Sendable {
     fileprivate var mpvGL: OpaquePointer?
     private var pendingLoad: (() -> Void)?
     private var pendingExternalSubtitleURL: URL?
+    private var isFileLoaded: Bool = false
     private var currentAspectMode: VideoAspectMode = .fit
     private var currentSubScale: Double = 1.0
     private var currentSubDelay: Double = 0.0
@@ -650,11 +654,20 @@ fileprivate final class MPVEngineHost: NSObject, @unchecked Sendable {
     private func configureCommonStreamingOptions(_ handle: OpaquePointer) {
         mpv_set_option_string(handle, "keep-open", "yes")
         mpv_set_option_string(handle, "cache", "yes")
-        mpv_set_option_string(handle, "demuxer-max-bytes", "128MiB")
+        mpv_set_option_string(handle, "cache-pause", "yes")
+        mpv_set_option_string(handle, "cache-pause-initial", "yes")
+        mpv_set_option_string(handle, "cache-pause-wait", "3")
+        mpv_set_option_string(handle, "demuxer-max-bytes", "160MiB")
         mpv_set_option_string(handle, "demuxer-max-back-bytes", "48MiB")
-        mpv_set_option_string(handle, "demuxer-readahead-secs", "60")
+        mpv_set_option_string(handle, "demuxer-readahead-secs", "120")
         mpv_set_option_string(handle, "network-timeout", "20")
         mpv_set_option_string(handle, "stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5")
+        // Chinese subtitle language preference, iOS native PingFang SC font fallback, and GBK/GB18030 codepage support
+        mpv_set_option_string(handle, "slang", "zh,chi,zho,zh-Hans,zh-Hant,chs,cht,sc,tc")
+        mpv_set_option_string(handle, "sub-font", "PingFang SC")
+        mpv_set_option_string(handle, "sub-codepage", "utf8:gb18030")
+        mpv_set_option_string(handle, "sub-ass-force-margins", "no")
+        mpv_set_option_string(handle, "sub-auto", "no")
     }
 
     @MainActor
@@ -696,6 +709,7 @@ fileprivate final class MPVEngineHost: NSObject, @unchecked Sendable {
         audioId: Int?,
         subtitleId: Int?,
         externalSubtitleURL: URL?,
+        allowAutoSubtitle: Bool,
         rate: Float,
         hwdecEnabled: Bool
     ) {
@@ -704,6 +718,7 @@ fileprivate final class MPVEngineHost: NSObject, @unchecked Sendable {
             guard let self else { return }
             let execute: () -> Void = {
                 guard let handle = self.mpv else { return }
+                self.isFileLoaded = false
                 if let ua = headers["User-Agent"] {
                     mpv_set_option_string(handle, "user-agent", ua)
                 }
@@ -722,7 +737,17 @@ fileprivate final class MPVEngineHost: NSObject, @unchecked Sendable {
                 mpv_set_property_string(handle, "hwdec", hwdecEnabled ? "videotoolbox" : "no")
                 mpv_set_property_string(handle, "vid", "auto")
                 mpv_set_property_string(handle, "aid", audioId.map(String.init) ?? "auto")
-                mpv_set_property_string(handle, "sid", subtitleId.map(String.init) ?? "no")
+                let initialSid: String
+                if let subtitleId {
+                    initialSid = "\(subtitleId)"
+                } else if externalSubtitleURL != nil {
+                    initialSid = "no"
+                } else if allowAutoSubtitle {
+                    initialSid = "auto"
+                } else {
+                    initialSid = "no"
+                }
+                mpv_set_property_string(handle, "sid", initialSid)
                 self.applyAspectModeLocked(self.currentAspectMode, handle: handle)
                 self.applySubtitleAppearanceLocked(handle: handle)
 
@@ -831,7 +856,13 @@ fileprivate final class MPVEngineHost: NSObject, @unchecked Sendable {
     func addExternalSubtitle(_ url: URL) {
         #if canImport(Libmpv)
         queue.async { [weak self] in
-            self?.runCommand(["sub-add", url.absoluteString, "select"])
+            guard let self else { return }
+            if self.isFileLoaded {
+                let target = url.isFileURL ? url.path : url.absoluteString
+                self.runCommand(["sub-add", target, "select"])
+            } else {
+                self.pendingExternalSubtitleURL = url
+            }
         }
         #endif
     }
@@ -963,9 +994,13 @@ fileprivate final class MPVEngineHost: NSObject, @unchecked Sendable {
                         Task { await DiagnosticHub.shared.log(.warn, category: "MPV/\(prefix)", text) }
                     }
                 } else if event.event_id == MPV_EVENT_FILE_LOADED || event.event_id == MPV_EVENT_PLAYBACK_RESTART || event.event_id == MPV_EVENT_VIDEO_RECONFIG {
-                    if event.event_id == MPV_EVENT_FILE_LOADED, let extSub = self.pendingExternalSubtitleURL {
-                        self.pendingExternalSubtitleURL = nil
-                        self.runCommand(["sub-add", extSub.absoluteString, "select"])
+                    if event.event_id == MPV_EVENT_FILE_LOADED {
+                        self.isFileLoaded = true
+                        if let extSub = self.pendingExternalSubtitleURL {
+                            self.pendingExternalSubtitleURL = nil
+                            let target = extSub.isFileURL ? extSub.path : extSub.absoluteString
+                            self.runCommand(["sub-add", target, "select"])
+                        }
                     }
                     var pausedFlag: Int32 = 0
                     if mpv_get_property(handle, "pause", MPV_FORMAT_FLAG, &pausedFlag) >= 0 {

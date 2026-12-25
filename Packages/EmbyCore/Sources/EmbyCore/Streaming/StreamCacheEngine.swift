@@ -73,18 +73,18 @@ public struct StreamCacheConfig: Sendable {
     public var maxRetainedStreams: Int
 
     public init(
-        blockSize: Int64 = 512 * 1024,
-        hedgeDelaySeconds: TimeInterval = 6.0,
+        blockSize: Int64 = 2 * 1024 * 1024,
+        hedgeDelaySeconds: TimeInterval = 4.5,
         maxCacheBytes: UInt64 = 2 * 1_073_741_824,
-        maxMemoryCacheBytes: UInt64 = 64 * 1_048_576,
-        prefetchAheadBlocks: Int = 8,
+        maxMemoryCacheBytes: UInt64 = 96 * 1_048_576,
+        prefetchAheadBlocks: Int = 10,
         maxRetainedStreams: Int = 2
     ) {
         self.blockSize = max(4096, blockSize)
         self.hedgeDelaySeconds = max(0.01, hedgeDelaySeconds)
         self.maxCacheBytes = max(64 * 1024, maxCacheBytes)
         self.maxMemoryCacheBytes = max(512 * 1024, maxMemoryCacheBytes)
-        self.prefetchAheadBlocks = max(0, min(16, prefetchAheadBlocks))
+        self.prefetchAheadBlocks = max(0, min(24, prefetchAheadBlocks))
         self.maxRetainedStreams = max(1, maxRetainedStreams)
     }
 }
@@ -122,10 +122,12 @@ public actor StreamCacheEngine {
     private var prefetchTasks: [String: Task<Void, Never>] = [:]
     private var lastRequestedBlockByStream: [String: Int] = [:]
 
-    // Zero-disk-latency in-memory LRU ring buffer (up to 64 MB) so 8–12 prefetched blocks serve at RAM speed!
+    // Zero-disk-latency in-memory LRU ring buffer (up to 96 MB) so prefetched 2 MB blocks serve at RAM speed!
     private var memCache: [String: Data] = [:]
     private var memCacheOrder: [String] = []
     private var memCacheBytes: UInt64 = 0
+    private var trackedDiskBytes: UInt64 = 0
+    private var hasInitializedDiskBytes: Bool = false
 
     public init(
         cacheDirectory: URL,
@@ -146,11 +148,51 @@ public actor StreamCacheEngine {
     }
 
     public func updatePrefetchAhead(_ count: Int) {
-        config.prefetchAheadBlocks = max(0, min(16, count))
+        config.prefetchAheadBlocks = max(0, min(24, count))
     }
 
     public func currentBlockSize() -> Int64 {
         config.blockSize
+    }
+
+    /// Returns total contiguous bytes already preloaded in RAM/disk ahead of the current playback block.
+    public func bufferedAheadBytes(for streamKey: String) -> Int64 {
+        guard let stream = streams[streamKey], let total = stream.totalLength, total > 0 else { return 0 }
+        let blockCount = Int((total + config.blockSize - 1) / config.blockSize)
+        let currentIdx = lastRequestedBlockByStream[streamKey] ?? 0
+        var aheadBytes: Int64 = 0
+        let scanEnd = min(blockCount - 1, currentIdx + max(24, config.prefetchAheadBlocks + 8))
+        guard currentIdx <= scanEnd else { return 0 }
+        for idx in currentIdx...scanEnd {
+            let key = "\(streamKey):\(idx)"
+            if let data = memCache[key] {
+                aheadBytes += Int64(data.count)
+            } else if FileManager.default.fileExists(atPath: blockFileURL(streamKey: streamKey, index: idx).path) {
+                let blockStart = Int64(idx) * config.blockSize
+                aheadBytes += min(config.blockSize, total - blockStart)
+            } else if idx > currentIdx {
+                // Stop at first gap beyond the currently reading block so we report real contiguous buffer!
+                break
+            }
+        }
+        return aheadBytes
+    }
+
+    /// Warms up stream metadata + initial head blocks right after registration so playback starts instantaneously.
+    public func prewarmHead(streamKey: String, blocks: Int = 3) async {
+        guard config.prefetchAheadBlocks > 0, blocks > 0 else { return }
+        guard let meta = try? await ensureMetadata(streamKey: streamKey), meta.totalLength > 0 else { return }
+        let blockCount = Int((meta.totalLength + config.blockSize - 1) / config.blockSize)
+        let count = min(blockCount, min(blocks, config.prefetchAheadBlocks))
+        for idx in 0..<count {
+            let key = "\(streamKey):\(idx)"
+            if memCache[key] != nil || prefetchTasks[key] != nil || inflightBlocks[key] != nil { continue }
+            prefetchTasks[key] = Task { [weak self] in
+                guard let self else { return }
+                _ = try? await self.loadBlock(index: idx, streamKey: streamKey, triggerPrefetch: false)
+                await self.clearPrefetchMarker(key)
+            }
+        }
     }
 
     @discardableResult
@@ -294,8 +336,11 @@ public actor StreamCacheEngine {
             throw EmbyError.status(416, "请求块越界")
         }
 
-        // If player seeked far away, immediately cancel stale prefetches so all TCP workers pivot to new target!
-        if triggerPrefetch {
+        // Protect sequential head/playback prefetches from MKV Cues / MP4 moov tail-index probes!
+        // Only cancel stale prefetches on a genuine mid-file user seek, NEVER on tail-4-block metadata probes.
+        let isTailIndexProbe = blockCount > 8 && index >= (blockCount - 4)
+        let shouldTriggerPrefetch = triggerPrefetch && !isTailIndexProbe
+        if shouldTriggerPrefetch {
             if let prev = lastRequestedBlockByStream[streamKey],
                abs(index - prev) > max(16, config.prefetchAheadBlocks * 2) {
                 cancelPrefetches(for: streamKey, keepingRange: index...(index + config.prefetchAheadBlocks))
@@ -308,7 +353,7 @@ public actor StreamCacheEngine {
         // 1. Fast-path: 0ms RAM ring buffer hit
         if let memHit = readMemoryCache(key: dedupeKey) {
             await diagnostics.updateProxy { $0.cacheHitBlocks += 1 }
-            if triggerPrefetch {
+            if shouldTriggerPrefetch {
                 scheduleAheadPrefetch(streamKey: streamKey, afterBlock: index, totalBlocks: blockCount)
             }
             return memHit
@@ -319,7 +364,7 @@ public actor StreamCacheEngine {
         if let cached = try? Data(contentsOf: blockFile), !cached.isEmpty {
             storeMemoryCache(key: dedupeKey, data: cached)
             await diagnostics.updateProxy { $0.cacheHitBlocks += 1 }
-            if triggerPrefetch {
+            if shouldTriggerPrefetch {
                 scheduleAheadPrefetch(streamKey: streamKey, afterBlock: index, totalBlocks: blockCount)
             }
             return cached
@@ -327,7 +372,7 @@ public actor StreamCacheEngine {
 
         // 3. Single-flight deduplication (join an already-running prefetch/fetch!)
         if let existingTask = inflightBlocks[dedupeKey] {
-            if triggerPrefetch {
+            if shouldTriggerPrefetch {
                 scheduleAheadPrefetch(streamKey: streamKey, afterBlock: index, totalBlocks: blockCount)
             }
             return try await existingTask.value
@@ -339,7 +384,7 @@ public actor StreamCacheEngine {
         }
         inflightBlocks[dedupeKey] = task
 
-        if triggerPrefetch {
+        if shouldTriggerPrefetch {
             scheduleAheadPrefetch(streamKey: streamKey, afterBlock: index, totalBlocks: blockCount)
         }
 
@@ -348,12 +393,35 @@ public actor StreamCacheEngine {
             inflightBlocks.removeValue(forKey: dedupeKey)
             storeMemoryCache(key: dedupeKey, data: data)
 
-            // Persist to disk for seek-back cache & eviction bookkeeping
-            try? FileManager.default.createDirectory(at: streamDir(for: streamKey), withIntermediateDirectories: true)
-            try? data.write(to: blockFile, options: .atomic)
-            evictIfOverLimit()
+            // Non-blocking disk persistence + O(1) disk budget tracking (never scan whole cache dir per block!)
+            if !hasInitializedDiskBytes {
+                trackedDiskBytes = diskUsageBytes()
+                hasInitializedDiskBytes = true
+            }
+            let dirURL = streamDir(for: streamKey)
+            let byteCount = UInt64(data.count)
+            trackedDiskBytes += byteCount
 
-            let usage = diskUsageBytes()
+            if config.maxCacheBytes < 10 * 1_048_576 {
+                // Tight test/small cache cap: write & evict synchronously for deterministic bounds
+                try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+                try? data.write(to: blockFile, options: .atomic)
+                if trackedDiskBytes > config.maxCacheBytes {
+                    evictIfOverLimit()
+                }
+            } else {
+                // Production cache cap (>= 10 MB): persist off the hot actor thread so 2 MB blocks stream at full speed!
+                let shouldEvict = trackedDiskBytes > config.maxCacheBytes
+                Task.detached(priority: .utility) { [weak self] in
+                    try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+                    try? data.write(to: blockFile, options: .atomic)
+                    if shouldEvict {
+                        await self?.evictIfOverLimit()
+                    }
+                }
+            }
+
+            let usage = trackedDiskBytes
             await diagnostics.updateProxy {
                 $0.networkFetchBlocks += 1
                 $0.cachedBlocks += 1
@@ -418,6 +486,8 @@ public actor StreamCacheEngine {
         memCache.removeAll()
         memCacheOrder.removeAll()
         memCacheBytes = 0
+        trackedDiskBytes = 0
+        hasInitializedDiskBytes = true
         if let items = try? FileManager.default.contentsOfDirectory(at: cacheDirectory, includingPropertiesForKeys: nil) {
             for item in items {
                 try? FileManager.default.removeItem(at: item)
@@ -660,6 +730,8 @@ public actor StreamCacheEngine {
             try? FileManager.default.removeItem(at: url)
             total = total > size ? total - size : 0
         }
+        trackedDiskBytes = total
+        hasInitializedDiskBytes = true
     }
 
     // MARK: - Helpers

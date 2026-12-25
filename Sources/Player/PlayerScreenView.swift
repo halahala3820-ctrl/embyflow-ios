@@ -52,6 +52,7 @@ public struct PlayerScreenView: View {
 
     @State private var scrubberPreviewTime: Double?
     @State private var liveNetworkSpeedText: String = ""
+    @State private var proxyBufferedSeconds: Double = 0
     @State private var bufferingElapsedSeconds: Int = 0
     @State private var nextEpisodeCountdown: Int?
     @State private var nextEpisodeCountdownTask: Task<Void, Never>?
@@ -121,6 +122,23 @@ public struct PlayerScreenView: View {
         return introWindow.contains(controller.currentTime)
     }
 
+    /// Combines MPVKit demuxer cache duration with our local 96 MB Multi-TCP RAM preload buffer
+    /// so the scrubber's translucent preload bar honestly shows total preloaded video seconds!
+    private var combinedBufferedSeconds: Double {
+        max(controller.bufferedSeconds, proxyBufferedSeconds)
+    }
+
+    private var bufferingStatusLabel: String {
+        var parts: [String] = ["缓冲中"]
+        if !liveNetworkSpeedText.isEmpty {
+            parts.append(liveNetworkSpeedText)
+        }
+        if combinedBufferedSeconds >= 1 {
+            parts.append("已预载 \(Int(combinedBufferedSeconds.rounded()))s")
+        }
+        return parts.joined(separator: " · ")
+    }
+
     public var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
@@ -149,7 +167,7 @@ public struct PlayerScreenView: View {
                     ProgressView()
                         .scaleEffect(1.25)
                         .tint(.white)
-                    Text(liveNetworkSpeedText.isEmpty ? "正在缓冲..." : "缓冲中 · \(liveNetworkSpeedText)")
+                    Text(bufferingStatusLabel)
                         .font(.caption.weight(.semibold).monospacedDigit())
                         .foregroundStyle(.white.opacity(0.92))
                     if bufferingElapsedSeconds >= 6 {
@@ -744,7 +762,7 @@ public struct PlayerScreenView: View {
 
                     PlayerScrubberBar(
                         currentTime: scrubberPreviewTime ?? controller.currentTime,
-                        bufferedEndTime: min(controller.duration, controller.currentTime + controller.bufferedSeconds),
+                        bufferedEndTime: min(controller.duration, controller.currentTime + combinedBufferedSeconds),
                         duration: max(1, controller.duration),
                         markerTimes: scrubberMarkerTimes,
                         onScrubChanged: { previewTime in
@@ -1030,6 +1048,14 @@ public struct PlayerScreenView: View {
                                 } label: {
                                     HStack {
                                         Text(stream.readableLabel).font(.subheadline).foregroundStyle(.white)
+                                        if stream.isExternal == true {
+                                            Text("外挂")
+                                                .font(.system(size: 10, weight: .bold))
+                                                .foregroundStyle(.white)
+                                                .padding(.horizontal, 5)
+                                                .padding(.vertical, 2)
+                                                .background(AppTheme.accent.opacity(0.65), in: Capsule())
+                                        }
                                         Spacer()
                                         if selectedSubtitleEmbyIndex == stream.index {
                                             Image(systemName: "checkmark").foregroundStyle(AppTheme.accent)
@@ -1038,6 +1064,15 @@ public struct PlayerScreenView: View {
                                     .padding(10)
                                     .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
                                 }
+                            }
+
+                            if (activeMediaSource?.subtitleStreams ?? []).isEmpty {
+                                Text("当前片源未包含独立字幕轨（国产影片通常已在画面中内嵌硬字幕）")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .padding(10)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
                             }
 
                             VStack(alignment: .leading, spacing: 10) {
@@ -1254,14 +1289,14 @@ public struct PlayerScreenView: View {
                                 HStack(spacing: 6) {
                                     Text("传输加速").font(.caption2).foregroundStyle(.secondary)
                                     Spacer()
-                                    ForEach([(0, "直连"), (4, "4线"), (8, "8线"), (12, "12线")], id: \.0) { threads, label in
+                                    ForEach([(0, "直连"), (4, "4线"), (10, "10线"), (14, "14线")], id: \.0) { threads, label in
                                         let active = appState.streamConcurrency == threads
                                         Button(label) {
                                             appState.streamConcurrency = threads
                                             appState.preferLocalCacheProxy = threads > 0
                                             appState.persistState()
                                             bypassProxyForCurrentItem = (threads == 0)
-                                            showTransientHint(threads == 0 ? "已切单线直连（下集/重播生效）" : "已切 \(threads) 线程并发加速")
+                                            showTransientHint(threads == 0 ? "已切单线直连（下集/重播生效）" : "已切 \(threads) 并发 2MB 预加载")
                                         }
                                         .font(.caption2.weight(.semibold))
                                         .padding(.horizontal, 8)
@@ -1270,6 +1305,10 @@ public struct PlayerScreenView: View {
                                         .buttonStyle(.plain)
                                     }
                                 }
+
+                                Text("预加载缓冲：已预载 \(Int(combinedBufferedSeconds.rounded())) 秒\(liveNetworkSpeedText.isEmpty ? "" : " · \(liveNetworkSpeedText)")")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.white.opacity(0.78))
 
                                 if !controller.recentMPVWarnings.isEmpty {
                                     VStack(alignment: .leading, spacing: 2) {
@@ -1510,37 +1549,56 @@ public struct PlayerScreenView: View {
                 mpvAvailable: DualEngineController.isMPVAvailable
             )
 
-            // Inherit cross-episode audio & subtitle language preference
+            // Inherit cross-episode audio & subtitle language preference.
+            // If the film's audio is non-Chinese (English / Japanese / Spanish / etc.), ALWAYS auto-enable Chinese subtitles
+            // so turning off subtitles once on a domestic hardsub movie never silences foreign films!
+            let previewAudio = TrackPreferenceMatcher.selectInitialTracks(
+                from: source,
+                preferredAudioLanguage: appState.preferredAudioLanguage,
+                preferredSubtitleLanguage: nil,
+                subtitlesDisabled: true
+            )
+            let chosenAudioStream = source.audioStreams.first(where: { $0.index == previewAudio.audioEmbyIndex })
+            let effectiveSubtitlesDisabled = appState.subtitlesDisabled && TrackPreferenceMatcher.isChineseAudio(chosenAudioStream)
+
             let tracks = TrackPreferenceMatcher.selectInitialTracks(
                 from: source,
                 preferredAudioLanguage: appState.preferredAudioLanguage,
                 preferredSubtitleLanguage: appState.preferredSubtitleLanguage,
-                subtitlesDisabled: appState.subtitlesDisabled
+                subtitlesDisabled: effectiveSubtitlesDisabled
             )
             selectedAudioEmbyIndex = tracks.audioEmbyIndex
             selectedSubtitleEmbyIndex = tracks.subtitleEmbyIndex
-
-            let externalSubURL: URL? = tracks.externalSubtitle.flatMap {
-                EmbyClient.subtitleURL(baseURL: server.activeBaseURL, itemId: item.id, mediaSourceId: source.id, stream: $0)
-            }
 
             guard let upstreamURL = EmbyClient.directStreamURL(baseURL: server.activeBaseURL, itemId: item.id, mediaSource: source) else {
                 errorMessage = "无法构造视频流地址"
                 return
             }
 
-            let playURL: URL
-            let modeLabel: String
+            // Pre-download external subtitle locally in parallel with proxy stream registration
+            // so libmpv mounts a reliable local POSIX file path (zero Cloudflare/TLS/token failures!)
             let shouldUseProxy = appState.preferLocalCacheProxy && appState.streamConcurrency > 0 && !bypassProxyForCurrentItem
-            if shouldUseProxy,
-               let proxyURL = await appState.streamProxy.registerStream(
+            async let externalSubLocalTask: URL? = {
+                guard let extStream = tracks.externalSubtitle else { return nil }
+                return await downloadExternalSubtitleLocally(stream: extStream, server: server, token: token, source: source)
+            }()
+            async let proxyRegistrationTask: URL? = {
+                guard shouldUseProxy else { return nil }
+                return await appState.streamProxy.registerStream(
                     upstreamURL: upstreamURL,
                     serverBaseURL: server.activeBaseURL,
                     token: token,
                     fileExtension: source.container
-               ) {
+                )
+            }()
+
+            let (externalSubURL, registeredProxyURL) = await (externalSubLocalTask, proxyRegistrationTask)
+
+            let playURL: URL
+            let modeLabel: String
+            if let proxyURL = registeredProxyURL {
                 playURL = proxyURL
-                modeLabel = "\(appState.streamConcurrency)线程加速"
+                modeLabel = "\(appState.streamConcurrency)并发预加载"
             } else {
                 playURL = upstreamURL
                 modeLabel = "单线直连"
@@ -1582,6 +1640,7 @@ public struct PlayerScreenView: View {
                 delay: subtitleDelay,
                 bottomPos: appState.subtitleBottomPos
             )
+            proxyBufferedSeconds = 0
             controller.load(
                 url: playURL,
                 engine: chosenEngine,
@@ -1590,6 +1649,7 @@ public struct PlayerScreenView: View {
                 initialAudioMpvId: tracks.audioMpvId,
                 initialSubtitleMpvId: tracks.subtitleMpvId,
                 externalSubtitleURL: externalSubURL,
+                allowAutoSubtitle: source.subtitleStreams.isEmpty && !effectiveSubtitlesDisabled,
                 fallbackDuration: item.runtimeSeconds
             )
             startStartupWatchdog(initialPos: resumeStart, usedProxy: shouldUseProxy)
@@ -1629,17 +1689,83 @@ public struct PlayerScreenView: View {
     private func selectSubtitle(_ stream: MediaStream) {
         selectedSubtitleEmbyIndex = stream.index
         appState.subtitlesDisabled = false
-        appState.preferredSubtitleLanguage = stream.language
+        appState.preferredSubtitleLanguage = TrackPreferenceMatcher.canonicalLanguage(stream.language) ?? stream.language
         appState.persistState()
 
         if stream.isExternal == true,
            let server = appState.activeServer,
-           let source = activeMediaSource,
-           let url = EmbyClient.subtitleURL(baseURL: server.activeBaseURL, itemId: currentItem.id, mediaSourceId: source.id, stream: stream) {
-            controller.selectSubtitleTrack(mpvId: nil, externalURL: url, languageCode: stream.language)
+           let token = appState.activeToken,
+           let source = activeMediaSource {
+            showTransientHint("正在加载外挂字幕...")
+            Task {
+                if let localURL = await downloadExternalSubtitleLocally(stream: stream, server: server, token: token, source: source) {
+                    controller.selectSubtitleTrack(mpvId: nil, externalURL: localURL, languageCode: stream.language)
+                    showTransientHint("已切换字幕：\(stream.readableLabel)")
+                } else if let remoteURL = EmbyClient.subtitleURL(baseURL: server.activeBaseURL, itemId: currentItem.id, mediaSourceId: source.id, stream: stream) {
+                    controller.selectSubtitleTrack(mpvId: nil, externalURL: remoteURL, languageCode: stream.language)
+                } else {
+                    showTransientHint("外挂字幕加载失败")
+                }
+            }
         } else {
             let mpvId = activeMediaSource.flatMap { TrackPreferenceMatcher.mpvInternalSubtitleId(forEmbyIndex: stream.index, in: $0) }
             controller.selectSubtitleTrack(mpvId: mpvId, externalURL: nil, languageCode: stream.language)
+        }
+    }
+
+    /// Downloads an external Emby subtitle (`.ass`/`.srt`/`.vtt`) via iOS `URLSession` into a local temp file
+    /// so `libmpv` mounts it via clean POSIX path with zero Cloudflare TLS / auth header / encoding failures.
+    private func downloadExternalSubtitleLocally(
+        stream: MediaStream,
+        server: ServerProfile,
+        token: String,
+        source: MediaSource
+    ) async -> URL? {
+        guard let remoteURL = EmbyClient.subtitleURL(
+            baseURL: server.activeBaseURL,
+            itemId: currentItem.id,
+            mediaSourceId: source.id,
+            stream: stream
+        ) else { return nil }
+
+        let rawCodec = (stream.codec ?? "").lowercased()
+        let ext: String
+        switch rawCodec {
+        case "ass", "ssa": ext = rawCodec
+        case "vtt", "webvtt": ext = "vtt"
+        default: ext = "srt"
+        }
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("embyflow_subs", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let safeItemId = currentItem.id.replacingOccurrences(of: "/", with: "_")
+        let localFile = dir.appendingPathComponent("\(safeItemId)_\(stream.index).\(ext)")
+
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: localFile.path),
+           let size = attrs[.size] as? NSNumber, size.intValue > 32 {
+            return localFile
+        }
+
+        var req = URLRequest(url: remoteURL)
+        req.timeoutInterval = 15
+        req.setValue("\(EmbyClient.clientName)/\(EmbyClient.clientVersion)", forHTTPHeaderField: "User-Agent")
+        if let policy = OriginTokenPolicy(serverBaseURL: server.activeBaseURL, token: token),
+           policy.shouldAttachToken(for: remoteURL) {
+            req.setValue(token, forHTTPHeaderField: "X-Emby-Token")
+        }
+
+        do {
+            let (data, response) = try await URLSession.shared.data(for: req)
+            guard let http = response as? HTTPURLResponse,
+                  (200...299).contains(http.statusCode),
+                  !data.isEmpty else {
+                return remoteURL
+            }
+            try data.write(to: localFile, options: .atomic)
+            return localFile
+        } catch {
+            await DiagnosticHub.shared.log(.warn, category: "Subtitle", "外挂字幕下载回退直链：\(error.localizedDescription)")
+            return remoteURL
         }
     }
 
@@ -1666,14 +1792,32 @@ public struct PlayerScreenView: View {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
                 guard !Task.isCancelled else { break }
                 updateNowPlayingInfo()
+
+                // Compute real preloaded seconds from our local 96 MB Multi-TCP RAM cache!
+                let aheadBytes = await appState.streamProxy.bufferedAheadBytes()
+                if aheadBytes > 0 {
+                    let estBytesPerSec: Double
+                    if let sz = activeMediaSource?.size, sz > 0, controller.duration > 60 {
+                        estBytesPerSec = max(250_000, Double(sz) / controller.duration)
+                    } else if let br = activeMediaSource?.bitrate, br > 0 {
+                        estBytesPerSec = max(250_000, Double(br) / 8.0)
+                    } else {
+                        estBytesPerSec = 2_000_000 // ~16 Mbps default estimate
+                    }
+                    proxyBufferedSeconds = Double(aheadBytes) / estBytesPerSec
+                } else {
+                    proxyBufferedSeconds = 0
+                }
+
+                let mpvSpeed = controller.cacheSpeedBytesPerSec
+                let proxySpeed = await appState.streamProxy.currentBytesPerSecond()
+                let bps = max(mpvSpeed, proxySpeed)
+                liveNetworkSpeedText = bps > 512 ? EmbyFormatter.speed(bytesPerSecond: bps) : ""
+
                 if controller.isBuffering {
                     bufferingElapsedSeconds += 1
-                    let mpvSpeed = controller.cacheSpeedBytesPerSec
-                    let bps = mpvSpeed > 512 ? mpvSpeed : (await appState.streamProxy.currentBytesPerSecond())
-                    liveNetworkSpeedText = bps > 512 ? EmbyFormatter.speed(bytesPerSecond: bps) : ""
                 } else {
                     bufferingElapsedSeconds = 0
-                    liveNetworkSpeedText = ""
                 }
                 let audioLabel = activeMediaSource?.audioStreams.first(where: { $0.index == selectedAudioEmbyIndex })?.readableLabel ?? "-"
                 let subLabel = activeMediaSource?.subtitleStreams.first(where: { $0.index == selectedSubtitleEmbyIndex })?.readableLabel ?? "关"
@@ -2215,14 +2359,15 @@ public struct PlayerScreenView: View {
         startupWatchdogTask?.cancel()
         guard usedProxy, !hasAutoRetriedDirect else { return }
         startupWatchdogTask = Task {
-            try? await Task.sleep(nanoseconds: 12_000_000_000)
+            try? await Task.sleep(nanoseconds: 25_000_000_000)
             guard !Task.isCancelled else { return }
-            let stillStuck = controller.isBuffering && abs(controller.currentTime - initialPos) < 0.5 && errorMessage == nil
+            let aheadBytes = await appState.streamProxy.bufferedAheadBytes()
+            let stillStuck = controller.isBuffering && abs(controller.currentTime - initialPos) < 0.5 && errorMessage == nil && aheadBytes == 0
             if stillStuck {
                 hasAutoRetriedDirect = true
                 bypassProxyForCurrentItem = true
                 overrideResumeSeconds = initialPos
-                showTransientHint("起播较慢，已自动切换直连通道")
+                showTransientHint("代理通道无响应，已自动切换直连")
                 await startPlayback(for: currentItem)
             }
         }

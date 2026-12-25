@@ -47,17 +47,97 @@ public struct TrackSelectionResult: Equatable, Sendable {
 }
 
 public enum TrackPreferenceMatcher {
-    /// Normalizes common ISO-639-1/2/3 & Chinese/Japanese/English language tags into canonical buckets.
+    /// Normalizes common ISO-639-1/2/3 & compound Chinese/Japanese/English language tags
+    /// (including `zh & en`, `zh-Hans & en`, `zh & de`, `chi`, `chs`, `cht`) into canonical buckets.
     public static func canonicalLanguage(_ raw: String?) -> String? {
         guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
               !trimmed.isEmpty else { return nil }
-        if ["chi", "zho", "zh", "zh-cn", "zh-hans", "chs", "sc", "cmn", "zh-tw", "zh-hant", "cht", "tc"].contains(trimmed) {
+        let zhSet: Set<String> = ["chi", "zho", "zh", "zh-cn", "zh-hans", "chs", "sc", "cmn", "zh-tw", "zh-hant", "cht", "tc", "yue"]
+        if zhSet.contains(trimmed) {
             return "zh"
         }
-        if ["jpn", "ja", "jp"].contains(trimmed) { return "ja" }
-        if ["eng", "en", "en-us", "en-gb"].contains(trimmed) { return "en" }
-        if ["kor", "ko", "kr"].contains(trimmed) { return "ko" }
-        return String(trimmed.prefix(3))
+        // Compound bilingual tags such as "zh & en", "zh-Hans & en", "zh & de", "chi/eng"
+        let parts = trimmed
+            .components(separatedBy: CharacterSet(charactersIn: "&/+|,;"))
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        if parts.contains(where: { part in
+            zhSet.contains(part) || part.hasPrefix("zh-") || part.hasPrefix("zh_") || part == "zh"
+        }) {
+            return "zh"
+        }
+        let primary = parts.first ?? trimmed
+        if ["jpn", "ja", "jp"].contains(primary) { return "ja" }
+        if ["eng", "en", "en-us", "en-gb"].contains(primary) { return "en" }
+        if ["kor", "ko", "kr"].contains(primary) { return "ko" }
+        return String(primary.prefix(3))
+    }
+
+    /// True when the audio stream is Chinese/Mandarin/Cantonese (used to decide whether
+    /// a user's "subtitles off" preference from domestic hardsub films should apply).
+    public static func isChineseAudio(_ stream: MediaStream?) -> Bool {
+        guard let stream else { return false }
+        if canonicalLanguage(stream.language) == "zh" { return true }
+        let hay = "\(stream.title ?? "") \(stream.displayTitle ?? "")".lowercased()
+        let hints = ["国语", "國語", "普通话", "中文", "粤语", "粵語", "mandarin", "cantonese", "chinese"]
+        return hints.contains(where: { hay.contains($0) })
+    }
+
+    /// Detects Chinese subtitles across explicit ISO tags, compound bilingual tags (`zh & en`),
+    /// localized display titles (`简中`, `双语`, `中英`), AND empty-language external `.ass`/`.srt` files.
+    public static func isChineseSubtitle(_ stream: MediaStream) -> Bool {
+        if canonicalLanguage(stream.language) == "zh" {
+            return true
+        }
+        let titleHay = "\(stream.title ?? "") \(stream.displayTitle ?? "")".lowercased()
+        let zhKeywords = [
+            "中文", "简中", "繁中", "简体", "繁体", "簡中", "繁體", "雙語", "双语",
+            "中英", "中字", "特效", "国语", "汉语", "chs", "cht", "zh-hans", "zh-hant",
+            "simplified", "traditional", "chinese", "mandarin"
+        ]
+        if zhKeywords.contains(where: { titleHay.contains($0) }) {
+            return true
+        }
+        // Real UHD servers often attach Chinese external ASS/SRT files with empty `Language`
+        // whose title is the localized Chinese movie filename (e.g. `太平洋 (2026) - 2160p - WEB-DL.ass`).
+        let langEmpty = (stream.language?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        if stream.isExternal == true && langEmpty {
+            let hasCJK = titleHay.unicodeScalars.contains { scalar in
+                (0x4E00...0x9FFF).contains(scalar.value)
+            }
+            if hasCJK { return true }
+            let codec = (stream.codec ?? "").lowercased()
+            if ["ass", "ssa", "srt", "subrip"].contains(codec) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Scores Chinese subtitles so Simplified / Bilingual ASS/SRT tracks win over bitmap PGS or Traditional-only.
+    public static func chineseSubtitlePriority(_ stream: MediaStream) -> Int {
+        var score = 0
+        let lang = (stream.language ?? "").lowercased()
+        let title = "\(stream.title ?? "") \(stream.displayTitle ?? "")".lowercased()
+        let codec = (stream.codec ?? "").lowercased()
+
+        if canonicalLanguage(stream.language) == "zh" { score += 20 }
+        if lang.contains("hans") || lang.contains("chs") || lang == "zh" || lang.contains("zh &") || lang.contains("zh-cn") {
+            score += 20
+        }
+        if title.contains("简") || title.contains("chs") || title.contains("双语") || title.contains("中英") || title.contains("中文 &") {
+            score += 18
+        }
+        if ["ass", "ssa"].contains(codec) {
+            score += 14
+        } else if ["srt", "subrip", "vtt", "mov_text"].contains(codec) {
+            score += 11
+        }
+        if stream.isExternal == true { score += 6 }
+        if stream.isDefault == true { score += 3 }
+        // Slightly prefer internal over untagged external when both are explicit Chinese of equal quality
+        if (stream.language?.isEmpty ?? true) { score -= 8 }
+        return score
     }
 
     public static func selectInitialTracks(
@@ -83,7 +163,7 @@ public enum TrackPreferenceMatcher {
         let audioEmbyIndex = chosenAudioIdx.map { audios[$0].index }
         let audioMpvId = chosenAudioIdx.map { $0 + 1 }
 
-        // Subtitle matching: disabled -> preferred language -> Chinese default -> Emby default
+        // Subtitle matching: disabled -> preferred language -> smart Chinese priority -> Emby default -> English -> first available
         if subtitlesDisabled || subs.isEmpty {
             return TrackSelectionResult(
                 audioEmbyIndex: audioEmbyIndex,
@@ -94,16 +174,34 @@ public enum TrackPreferenceMatcher {
             )
         }
 
+        let chineseSubs = subs.filter { isChineseSubtitle($0) }
+        let bestChinese = chineseSubs.max { lhs, rhs in
+            let ls = chineseSubtitlePriority(lhs)
+            let rs = chineseSubtitlePriority(rhs)
+            if ls != rs { return ls < rs }
+            // Preserve earlier stream index on tie (so internal idx=4 beats external idx=5 when tied)
+            return lhs.index > rhs.index
+        }
+
         let chosenSub: MediaStream?
-        if let targetSub = canonicalLanguage(preferredSubtitleLanguage),
-           let matched = subs.first(where: { canonicalLanguage($0.language) == targetSub }) {
-            chosenSub = matched
-        } else if let zh = subs.first(where: { canonicalLanguage($0.language) == "zh" }) {
-            chosenSub = zh
+        if let targetSub = canonicalLanguage(preferredSubtitleLanguage) {
+            if targetSub == "zh", let bestChinese {
+                chosenSub = bestChinese
+            } else if let matched = subs.first(where: { canonicalLanguage($0.language) == targetSub }) {
+                chosenSub = matched
+            } else if let bestChinese {
+                chosenSub = bestChinese
+            } else if let def = subs.first(where: { $0.isDefault == true }) {
+                chosenSub = def
+            } else {
+                chosenSub = subs.first(where: { canonicalLanguage($0.language) == "en" }) ?? subs.first
+            }
+        } else if let bestChinese {
+            chosenSub = bestChinese
         } else if let def = subs.first(where: { $0.isDefault == true }) {
             chosenSub = def
         } else {
-            chosenSub = nil
+            chosenSub = subs.first(where: { canonicalLanguage($0.language) == "en" }) ?? subs.first
         }
 
         guard let sub = chosenSub else {

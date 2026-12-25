@@ -224,7 +224,7 @@ public struct MediaSource: Codable, Identifiable, Hashable, Sendable {
         }
 
         let enhancedSubs: Set<String> = ["ass", "ssa", "pgssub", "hdmv_pgs_subtitle", "dvdsub", "subrip", "srt"]
-        if subtitleStreams.contains(where: { enhancedSubs.contains(($0.codec ?? "").lowercased()) }) {
+        if subtitleStreams.contains(where: { $0.isExternal == true || enhancedSubs.contains(($0.codec ?? "").lowercased()) }) {
             return true
         }
 

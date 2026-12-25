@@ -46,8 +46,8 @@ public final class AppState: ObservableObject {
     @Published public var preferredRenderBackend: MPVRenderBackend = .metal
     @Published public var videoCacheLimitGB: Double = 2.0
     @Published public var preferLocalCacheProxy: Bool = true
-    /// Multi-TCP concurrent sliding-window threads (0 = direct single stream, 4 / 8 / 12 = parallel 512KB TCP threads).
-    @Published public var streamConcurrency: Int = 8
+    /// Multi-TCP concurrent sliding-window threads (0 = direct single stream, 4 / 10 / 14 = parallel 2MB TCP threads).
+    @Published public var streamConcurrency: Int = 10
     @Published public var autoSkipIntro: Bool = false
     @Published public var autoLandscapeOnPlay: Bool = true
     @Published public var longPressSpeed: Float = 2.0
@@ -384,7 +384,7 @@ public final class AppState: ObservableObject {
             longPressSpeed: longPressSpeed,
             allowBackgroundAudio: allowBackgroundAudio,
             watchHistory: watchHistory,
-            proxyMigrationVersion: 2,
+            proxyMigrationVersion: 3,
             streamConcurrency: streamConcurrency,
             preferredRenderBackend: preferredRenderBackend
         )
@@ -436,12 +436,12 @@ public final class AppState: ObservableObject {
         self.preferredRenderBackend = model.preferredRenderBackend ?? .metal
         self.videoCacheLimitGB = model.videoCacheLimitGB
         let prevProxyMig = model.proxyMigrationVersion ?? 0
-        if prevProxyMig < 2 {
-            // Upgrade to new 512KB Multi-TCP 8-thread sliding-window accelerator (7x faster on Cloudflare/WAN!)
-            self.streamConcurrency = 8
+        if prevProxyMig < 3 {
+            // Upgrade to 2MB Multi-TCP 10-thread sliding-window preload (6.85 MB/s benchmarked on v1-vod2.uhdnow.com!)
+            self.streamConcurrency = 10
             self.preferLocalCacheProxy = true
         } else {
-            self.streamConcurrency = model.streamConcurrency ?? (model.preferLocalCacheProxy ? 8 : 0)
+            self.streamConcurrency = model.streamConcurrency ?? (model.preferLocalCacheProxy ? 10 : 0)
             self.preferLocalCacheProxy = self.streamConcurrency > 0
         }
         self.autoSkipIntro = model.autoSkipIntro

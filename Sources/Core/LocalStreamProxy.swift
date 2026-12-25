@@ -12,6 +12,7 @@ public actor LocalStreamProxy {
     private var listener: NWListener?
     private var listeningPort: UInt16 = 0
     private var isListenerReady: Bool = false
+    private var activeStreamKey: String?
     private var recentByteSamples: [(time: Date, bytes: Int)] = []
 
     public init(cacheDirectory: URL, diagnostics: DiagnosticHub = .shared) {
@@ -118,8 +119,20 @@ public actor LocalStreamProxy {
             token: token,
             fileExtension: fileExtension
         )
+        activeStreamKey = key
+        // Pre-warm metadata & head 2MB blocks immediately in the background before libmpv even opens the URL!
+        let eng = self.engine
+        Task.detached(priority: .userInitiated) {
+            await eng.prewarmHead(streamKey: key, blocks: 3)
+        }
         let ext = (fileExtension?.isEmpty == false) ? ".\(fileExtension!)" : ".mp4"
         return URL(string: "http://127.0.0.1:\(listeningPort)/v/\(key)/stream\(ext)")
+    }
+
+    /// Contiguous preloaded bytes already buffered in RAM/disk ahead of playback for the active stream.
+    public func bufferedAheadBytes() async -> Int64 {
+        guard let key = activeStreamKey else { return 0 }
+        return await engine.bufferedAheadBytes(for: key)
     }
 
     public func diskUsageBytes() async -> UInt64 {

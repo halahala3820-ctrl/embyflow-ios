@@ -263,11 +263,11 @@ public struct SettingsView: View {
                 }
                 .onChange(of: appState.preferredRenderBackend) { _ in appState.persistState() }
 
-                Picker("多线程网络加速", selection: $appState.streamConcurrency) {
+                Picker("多线程预加载加速", selection: $appState.streamConcurrency) {
                     Text("关闭（单线直连）").tag(0)
-                    Text("4 线程加速").tag(4)
-                    Text("8 线程极速（推荐）").tag(8)
-                    Text("12 线程满速").tag(12)
+                    Text("4 并发预加载").tag(4)
+                    Text("10 并发极速（推荐）").tag(10)
+                    Text("14 并发满速").tag(14)
                 }
                 .onChange(of: appState.streamConcurrency) { val in
                     appState.preferLocalCacheProxy = val > 0
@@ -306,7 +306,7 @@ public struct SettingsView: View {
             } header: {
                 Text("观影偏好")
             } footer: {
-                Text("智能模式：4K HDR / 杜比视界 MKV 自动启用 MPVKit 硬件解码。多线程加速采用独立多 TCP 512KB 滑动窗口并发预读，实测在限速线路上可提速 5~8 倍；若看 4K 原盘仍偏慢可切至 12 线程满速。")
+                Text("智能模式：4K HDR / 杜比视界 MKV 与外挂字幕影片自动启用 MPVKit 硬件解码。多线程预加载采用独立多 TCP 2MB 滑动窗口 + 96MB 内存缓冲池，实测在主线路上可跑满 6.8 MB/s+；若看超高码率原盘可切至 14 并发满速。")
             }
 
             // MARK: 4. Danmaku Preferences

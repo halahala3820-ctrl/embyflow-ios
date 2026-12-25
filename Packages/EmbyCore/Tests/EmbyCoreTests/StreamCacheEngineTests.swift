@@ -364,9 +364,10 @@ final class StreamCacheEngineTests: XCTestCase {
         let client = EmbyClient(deviceName: "SwiftLiveAudit")
         let auth = try await client.authenticateByName(baseURL: baseURL, deviceId: "p3-live-audit", username: user, password: pass)
         let profile = ServerProfile(name: "UHD", routes: [baseURL], userId: auth.user.id, username: auth.user.name, deviceId: "p3-live-audit")
-        let hero = try await client.fetchHeroItems(profile: profile, token: auth.accessToken, limit: 10)
-        guard let movie = hero.first(where: { $0.type == "Movie" }) else {
-            throw XCTSkip("No movie item in random sample")
+        let views = try await client.fetchViews(profile: profile, token: auth.accessToken)
+        let movieRankings = try await client.fetchRankingBoard(profile: profile, token: auth.accessToken, views: views, category: .movies, board: .hot, limit: 5)
+        guard let movie = movieRankings.first?.item else {
+            throw XCTSkip("No movie item available on server")
         }
 
         let pb = try await client.fetchPlaybackInfo(profile: profile, token: auth.accessToken, itemId: movie.id)
@@ -447,5 +448,20 @@ final class StreamCacheEngineTests: XCTestCase {
         await engine.updatePrefetchAhead(12)
         let snap = await hub.snapshot()
         XCTAssertGreaterThanOrEqual(snap.proxy.cacheHitBlocks, 3)
+
+        // Verify bufferedAheadBytes reports contiguous preloaded bytes AND tail-index probes don't cancel head prefetch
+        let bufferedBytes = await engine.bufferedAheadBytes(for: key)
+        XCTAssertGreaterThan(bufferedBytes, 0, "bufferedAheadBytes must reflect preloaded RAM/disk buffer")
+
+        // Tail index probe (last block of 12-block file) must NOT clobber head playback cursor or cancel head cache!
+        _ = try await engine.loadBlock(index: 11, streamKey: key, triggerPrefetch: true)
+        let bufferedAfterTailProbe = await engine.bufferedAheadBytes(for: key)
+        XCTAssertGreaterThan(bufferedAfterTailProbe, 0, "Tail index probe must NOT reset active playback cursor")
+
+        // Verify default production config uses 2MB blocks + 96MB RAM pool + 10 ahead blocks
+        let defaultCfg = StreamCacheConfig()
+        XCTAssertEqual(defaultCfg.blockSize, 2 * 1024 * 1024)
+        XCTAssertEqual(defaultCfg.maxMemoryCacheBytes, 96 * 1_048_576)
+        XCTAssertEqual(defaultCfg.prefetchAheadBlocks, 10)
     }
 }

@@ -99,4 +99,62 @@ final class PlaybackCoordinatorTests: XCTestCase {
         XCTAssertEqual(window2?.startSeconds, 60)
         XCTAssertEqual(window2?.endSeconds, 150)
     }
+
+    func testCompoundBilingualAndEmptyLangExternalChineseSubtitles() throws {
+        // 1. Real v1.uhdnow.com pattern: "zh & en" external ASS + "zh" external SRT alongside embedded English/Hindi
+        let bilingualJSON = """
+        {
+          "Id": "mkv-bilingual",
+          "Container": "mkv",
+          "MediaStreams": [
+            {"Index": 0, "Type": "Video", "Codec": "hevc", "Width": 3840, "Height": 2160},
+            {"Index": 1, "Type": "Audio", "Codec": "eac3", "Language": "mal", "IsDefault": true},
+            {"Index": 2, "Type": "Subtitle", "Codec": "subrip", "Language": "eng", "IsExternal": false, "IsDefault": false},
+            {"Index": 4, "Type": "Subtitle", "Codec": "ass", "Language": "zh & en", "DisplayTitle": "中文 & 英文 (ASS)", "IsExternal": true, "DeliveryUrl": "/play/subtitle/1"},
+            {"Index": 5, "Type": "Subtitle", "Codec": "srt", "Language": "zh", "DisplayTitle": "中文 (SRT)", "IsExternal": true, "DeliveryUrl": "/play/subtitle/2"}
+          ]
+        }
+        """
+        let bilingualSrc = try JSONDecoder().decode(MediaSource.self, from: Data(bilingualJSON.utf8))
+        let pickedBi = TrackPreferenceMatcher.selectInitialTracks(from: bilingualSrc, preferredAudioLanguage: nil, preferredSubtitleLanguage: nil)
+        XCTAssertEqual(pickedBi.subtitleEmbyIndex, 4, "Compound 'zh & en' ASS subtitle must be auto-selected")
+        XCTAssertEqual(pickedBi.externalSubtitle?.index, 4)
+        XCTAssertFalse(TrackPreferenceMatcher.isChineseAudio(bilingualSrc.audioStreams.first))
+
+        // 2. Real v1.uhdnow.com MP4 pattern: Spanish default mov_text + empty-language Chinese external ASS
+        let emptyLangJSON = """
+        {
+          "Id": "mp4-ext-zh",
+          "Container": "mp4",
+          "MediaStreams": [
+            {"Index": 0, "Type": "Video", "Codec": "h264", "Width": 1920, "Height": 1080},
+            {"Index": 1, "Type": "Audio", "Codec": "aac", "Language": "spa", "IsDefault": true},
+            {"Index": 4, "Type": "Subtitle", "Codec": "mov_text", "Language": "spa", "IsExternal": false, "IsDefault": true},
+            {"Index": 7, "Type": "Subtitle", "Codec": "ass", "Language": "", "Title": "太平洋 (2026) - 2160p - WEB-DL.ass", "IsExternal": true, "DeliveryUrl": "/play/subtitle/7"}
+          ]
+        }
+        """
+        let emptyLangSrc = try JSONDecoder().decode(MediaSource.self, from: Data(emptyLangJSON.utf8))
+        XCTAssertTrue(emptyLangSrc.requiresEnhancedPlayer, "MP4 with external subtitle must route to MPVKit")
+        let pickedEmpty = TrackPreferenceMatcher.selectInitialTracks(from: emptyLangSrc, preferredAudioLanguage: nil, preferredSubtitleLanguage: nil)
+        XCTAssertEqual(pickedEmpty.subtitleEmbyIndex, 7, "Empty-language Chinese external ASS must beat Spanish default mov_text")
+        XCTAssertEqual(pickedEmpty.externalSubtitle?.index, 7)
+
+        // 3. Unmarked foreign subtitle (isDefault == false) must still auto-select instead of turning off subtitles!
+        let unmarkedJSON = """
+        {
+          "Id": "mkv-unmarked",
+          "Container": "mkv",
+          "MediaStreams": [
+            {"Index": 0, "Type": "Video", "Codec": "hevc", "Width": 1920, "Height": 1080},
+            {"Index": 1, "Type": "Audio", "Codec": "aac", "Language": "eng", "IsDefault": true},
+            {"Index": 2, "Type": "Subtitle", "Codec": "subrip", "Language": "eng", "IsExternal": false, "IsDefault": false}
+          ]
+        }
+        """
+        let unmarkedSrc = try JSONDecoder().decode(MediaSource.self, from: Data(unmarkedJSON.utf8))
+        let pickedUnmarked = TrackPreferenceMatcher.selectInitialTracks(from: unmarkedSrc, preferredAudioLanguage: nil, preferredSubtitleLanguage: nil)
+        XCTAssertEqual(pickedUnmarked.subtitleEmbyIndex, 2, "Unmarked English subtitle must auto-select when no Chinese track exists")
+        XCTAssertEqual(pickedUnmarked.subtitleMpvId, 1)
+    }
 }
