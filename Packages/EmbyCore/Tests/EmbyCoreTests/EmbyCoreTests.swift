@@ -635,6 +635,36 @@ final class EmbyCoreTests: XCTestCase {
         let hot = await client.fetchHotSearchSuggestions(profile: profile, token: auth.accessToken)
         XCTAssertGreaterThanOrEqual(hot.count, 6, "Dynamic hot search tags should be populated")
 
+        // 3b. Verify Live Rankings across all 6 categories (总榜 / 电影 / 电视剧 / 综艺 / 动漫 / 纪录片)
+        for cat in RankingCategory.allCases {
+            let board = try await client.fetchRankingBoard(
+                profile: profile,
+                token: auth.accessToken,
+                views: views,
+                category: cat,
+                board: .hot,
+                limit: 10,
+                forceRefresh: true
+            )
+            XCTAssertFalse(board.isEmpty, "Live hot ranking board for \(cat.title) must not be empty")
+            for entry in board {
+                XCTAssertFalse(RankingsCalculator.isConcertOrMusicLive(entry.item), "Concerts must not pollute \(cat.title) chart: \(entry.item.name)")
+            }
+            let preview = board.prefix(3).map { "#\($0.rank) \($0.item.name)(\($0.heatScore))" }.joined(separator: " | ")
+            print("[LIVE RANKING \(cat.title)] \(preview)")
+        }
+        let topMovies = try await client.fetchRankingBoard(
+            profile: profile,
+            token: auth.accessToken,
+            views: views,
+            category: .movies,
+            board: .topRated,
+            limit: 10,
+            forceRefresh: true
+        )
+        XCTAssertFalse(topMovies.isEmpty, "Live topRated movies board must not be empty")
+        print("[LIVE RANKING 电影·高分榜] " + topMovies.prefix(3).map { "#\($0.rank) \($0.item.name) ★\(String(format: "%.1f", $0.item.communityRating ?? 0))" }.joined(separator: " | "))
+
         // 4. Verify Danmaku Auto-Match (uses EMBY_LIVE_DANMU_URL if configured, else built-in Bilibili)
         let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("danmaku-live-\(UUID().uuidString)")
         let dmService = DanmakuService(cacheDirectory: tmpDir)
@@ -728,5 +758,109 @@ final class EmbyCoreTests: XCTestCase {
         XCTAssertEqual(DanmakuPlatformHelper.platformBadge(for: "狂飙 (iqiyi)", typeDescription: nil), "爱奇艺")
         XCTAssertEqual(DanmakuPlatformHelper.areaPresetTitle(for: 0.5), "半屏")
         XCTAssertEqual(DanmakuPlatformHelper.areaPresetTitle(for: 1.0), "全屏（防挡字幕）")
+    }
+
+    func testRankingsLibraryMatchingConcertExclusionAndHeatScoring() throws {
+        let viewsJSON = """
+        [
+          {"Id":"v1","Name":"华语电影","Type":"CollectionFolder","CollectionType":"movies"},
+          {"Id":"v2","Name":"欧美电影","Type":"CollectionFolder","CollectionType":"movies"},
+          {"Id":"v3","Name":"演唱会","Type":"CollectionFolder","CollectionType":"movies"},
+          {"Id":"v4","Name":"华语剧集","Type":"CollectionFolder","CollectionType":"tvshows"},
+          {"Id":"v5","Name":"综艺节目","Type":"CollectionFolder","CollectionType":"tvshows"},
+          {"Id":"v6","Name":"日韩动漫","Type":"CollectionFolder","CollectionType":"tvshows"},
+          {"Id":"v7","Name":"动画电影","Type":"CollectionFolder","CollectionType":"movies"},
+          {"Id":"v8","Name":"纪录片剧集","Type":"CollectionFolder","CollectionType":"tvshows"}
+        ]
+        """
+        let views = try JSONDecoder().decode([MediaItem].self, from: Data(viewsJSON.utf8))
+
+        // 1. Dynamic library matching per category (concert strictly excluded!)
+        XCTAssertEqual(Set(RankingCategory.movies.matchingLibraries(from: views).map(\.id)), ["v1", "v2"])
+        XCTAssertEqual(RankingCategory.series.matchingLibraries(from: views).map(\.id), ["v4"])
+        XCTAssertEqual(RankingCategory.variety.matchingLibraries(from: views).map(\.id), ["v5"])
+        XCTAssertEqual(Set(RankingCategory.anime.matchingLibraries(from: views).map(\.id)), ["v6", "v7"])
+        XCTAssertEqual(RankingCategory.documentary.matchingLibraries(from: views).map(\.id), ["v8"])
+        XCTAssertFalse(RankingCategory.all.matchingLibraries(from: views).contains(where: { $0.id == "v3" }))
+
+        // 2. Concert exclusion + 10.0 noise damping + deduplication + monotonic heat scores
+        let itemsJSON = """
+        [
+          {
+            "Id":"concert-1","Name":"2011年维也纳新年音乐会","Type":"Movie","ProductionYear":2011,"CommunityRating":10.0,"Genres":["音乐"]
+          },
+          {
+            "Id":"concert-2","Name":"KARA日本首巡演唱会","Type":"Movie","ProductionYear":2012,"CommunityRating":10.0,"Genres":["音乐"]
+          },
+          {
+            "Id":"hot-new-4k","Name":"流浪地球 3","Type":"Movie","ProductionYear":2026,"CommunityRating":8.9,
+            "Overview":"人类带着地球开启全新星际航程，迎战太阳氦闪最终危机。","Genres":["科幻","冒险"],
+            "ImageTags":{"Primary":"p1"},"BackdropImageTags":["b1"],
+            "MediaSources":[{"Id":"s1","MediaStreams":[{"Index":0,"Type":"Video","Width":3840,"Height":2160,"VideoRangeType":"DOVIWithHDR10"}]}]
+          },
+          {
+            "Id":"hot-new-dup","Name":"流浪地球 3","Type":"Movie","ProductionYear":2026,"CommunityRating":8.5,
+            "Genres":["科幻"]
+          },
+          {
+            "Id":"classic-high","Name":"肖申克的救赎","Type":"Movie","ProductionYear":1994,"CommunityRating":9.7,
+            "Overview":"一场跨越二十年的自由救赎传奇，豆瓣影史第一口碑神作。","Genres":["剧情","犯罪"],
+            "ImageTags":{"Primary":"p2"},"BackdropImageTags":["b2"]
+          },
+          {
+            "Id":"obscure-10","Name":"冷门短片","Type":"Movie","ProductionYear":2015,"CommunityRating":10.0,"Genres":["剧情"]
+          }
+        ]
+        """
+        let items = try JSONDecoder().decode([MediaItem].self, from: Data(itemsJSON.utf8))
+        let candidates = items.enumerated().map { idx, item in
+            RankingCandidate(item: item, freshnessOrder: item.id == "hot-new-4k" ? 0 : idx + 5)
+        }
+
+        // Hot board: excludes both concerts, deduplicates 流浪地球 3, puts 2026 4K Dolby flagship #1 with 爆 badge!
+        let hotBoard = RankingsCalculator.rank(candidates: candidates, category: .movies, board: .hot, limit: 10, nowYear: 2026)
+        XCTAssertEqual(hotBoard.count, 3, "Both concerts and duplicate title must be excluded")
+        XCTAssertEqual(hotBoard.first?.item.id, "hot-new-4k")
+        XCTAssertEqual(hotBoard.first?.trendBadge, "爆")
+        XCTAssertGreaterThan(hotBoard[0].heatScore, hotBoard[1].heatScore)
+        XCTAssertGreaterThanOrEqual(hotBoard[1].heatScore, hotBoard[2].heatScore)
+
+        // Top Rated board: excludes obscure 10.0 noise & puts 9.7 classic #1!
+        let topRatedBoard = RankingsCalculator.rank(candidates: candidates, category: .movies, board: .topRated, limit: 10, nowYear: 2026)
+        XCTAssertEqual(topRatedBoard.first?.item.id, "classic-high")
+        XCTAssertFalse(topRatedBoard.contains(where: { $0.item.id == "obscure-10" }))
+    }
+
+    func testEmbyClientFetchRankingBoardFiltersPrimaryRouteNSFW() async throws {
+        let payload = """
+        {
+          "Items": [
+            {"Id":"v-ok","Name":"再见爱人","Type":"Series","ProductionYear":2025,"CommunityRating":8.6,"Genres":["真人秀"]},
+            {"Id":"v-nsfw","Name":"成人伦理综艺","Type":"Series","ProductionYear":2025,"CommunityRating":9.1,"Genres":["情色"],"Tags":["R18"]}
+          ],
+          "TotalRecordCount": 2
+        }
+        """
+        let mock = MockHTTPTransport([
+            .response(statusCode: 200, body: Data(payload.utf8)),
+            .response(statusCode: 200, body: Data(payload.utf8))
+        ])
+        let client = EmbyClient(transport: mock, retryDelayScale: 0)
+        let profile = ServerProfile(name: "Main", routes: ["https://v1.uhdnow.com"], activeRouteIndex: 0, userId: "u1", username: "u")
+        let varietyView = try JSONDecoder().decode(
+            MediaItem.self,
+            from: Data(#"{"Id":"lib-var","Name":"综艺节目","Type":"CollectionFolder","CollectionType":"tvshows"}"#.utf8)
+        )
+
+        let entries = try await client.fetchRankingBoard(
+            profile: profile,
+            token: "tok",
+            views: [varietyView],
+            category: .variety,
+            board: .hot,
+            limit: 10
+        )
+        XCTAssertEqual(entries.map(\.item.id), ["v-ok"])
+        XCTAssertEqual(entries.first?.rank, 1)
     }
 }

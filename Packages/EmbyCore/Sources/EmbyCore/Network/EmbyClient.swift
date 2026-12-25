@@ -24,6 +24,7 @@ public actor EmbyClient {
     }
     private var libraryCatalogCache: [String: CachedLibraryCatalog] = [:]
     private var hotSearchCache: (key: String, fetchedAt: Date, terms: [String])?
+    private var rankingBoardCache: [String: (fetchedAt: Date, entries: [RankedMediaEntry])] = [:]
 
     public init(
         deviceName: String = "iPhone",
@@ -356,6 +357,151 @@ public actor EmbyClient {
         let finalTerms = Array(terms.prefix(limit))
         hotSearchCache = (key, Date(), finalTerms)
         return finalTerms
+    }
+
+    /// Builds a real-time Chinese streaming-style 排行榜 (总榜 / 电影 / 电视剧 / 综艺 / 动漫 / 纪录片)
+    /// ranked by composite 热度 (热播榜), 口碑评分 (高分榜), or 最新飙升 (飙升新片), with 5-min caching.
+    public func fetchRankingBoard(
+        profile: ServerProfile,
+        token: String,
+        views: [MediaItem],
+        category: RankingCategory,
+        board: RankingBoardType,
+        limit: Int = 30,
+        forceRefresh: Bool = false
+    ) async throws -> [RankedMediaEntry] {
+        let cacheKey = "\(profile.activeBaseURL)|r\(profile.activeRouteIndex)|\(category.rawValue)|\(board.rawValue)|\(limit)"
+        let now = Date()
+        if !forceRefresh,
+           let cached = rankingBoardCache[cacheKey],
+           now.timeIntervalSince(cached.fetchedAt) < 300 {
+            return cached.entries
+        }
+
+        let resolvedViews: [MediaItem]
+        if !views.isEmpty {
+            resolvedViews = views
+        } else {
+            resolvedViews = (try? await fetchViews(profile: profile, token: token)) ?? []
+        }
+
+        let matchedLibraries: [MediaItem]
+        if category == .all {
+            // Balance across Movies, Series, Variety, Anime, Documentary so one giant folder does not crowd out others.
+            var picked: [MediaItem] = []
+            var seenLibIds = Set<String>()
+            for subCat in [RankingCategory.movies, .series, .variety, .anime, .documentary] {
+                for lib in subCat.matchingLibraries(from: resolvedViews).prefix(subCat == .movies || subCat == .series ? 2 : 1) {
+                    if seenLibIds.insert(lib.id).inserted {
+                        picked.append(lib)
+                    }
+                }
+            }
+            matchedLibraries = picked.isEmpty ? Array(category.matchingLibraries(from: resolvedViews).prefix(5)) : picked
+        } else {
+            matchedLibraries = Array(category.matchingLibraries(from: resolvedViews).prefix(4))
+        }
+
+        struct QuerySpec: Sendable {
+            let parentId: String?
+            let sortBy: String
+            let limit: Int
+            let trackFreshness: Bool
+            let itemTypes: String
+        }
+
+        var specs: [QuerySpec] = []
+        if !matchedLibraries.isEmpty {
+            let perLibPrimary = matchedLibraries.count >= 4 ? 28 : 42
+            let perLibSecondary = matchedLibraries.count >= 4 ? 22 : 34
+            for lib in matchedLibraries {
+                switch board {
+                case .hot:
+                    specs.append(QuerySpec(parentId: lib.id, sortBy: "DateCreated", limit: perLibPrimary, trackFreshness: true, itemTypes: category.fallbackItemTypes))
+                    specs.append(QuerySpec(parentId: lib.id, sortBy: "PremiereDate", limit: perLibSecondary, trackFreshness: true, itemTypes: category.fallbackItemTypes))
+                case .topRated:
+                    specs.append(QuerySpec(parentId: lib.id, sortBy: "CommunityRating", limit: perLibPrimary + 10, trackFreshness: false, itemTypes: category.fallbackItemTypes))
+                    specs.append(QuerySpec(parentId: lib.id, sortBy: "DateCreated", limit: perLibSecondary, trackFreshness: true, itemTypes: category.fallbackItemTypes))
+                case .trendingNew:
+                    specs.append(QuerySpec(parentId: lib.id, sortBy: "DateCreated", limit: perLibPrimary + 8, trackFreshness: true, itemTypes: category.fallbackItemTypes))
+                    specs.append(QuerySpec(parentId: lib.id, sortBy: "PremiereDate", limit: perLibSecondary + 8, trackFreshness: true, itemTypes: category.fallbackItemTypes))
+                }
+            }
+        } else {
+            // Generic Emby server fallback (no dedicated Chinese libraries)
+            let fetchLimit = category.genreKeywords.isEmpty ? 80 : 160
+            specs.append(QuerySpec(parentId: nil, sortBy: "DateCreated", limit: fetchLimit, trackFreshness: true, itemTypes: category.fallbackItemTypes))
+            specs.append(QuerySpec(parentId: nil, sortBy: board == .topRated ? "CommunityRating" : "PremiereDate", limit: fetchLimit, trackFreshness: board != .topRated, itemTypes: category.fallbackItemTypes))
+        }
+
+        var candidates: [RankingCandidate] = []
+        var firstError: Error?
+
+        await withTaskGroup(of: Result<[RankingCandidate], Error>.self) { group in
+            for spec in specs {
+                group.addTask {
+                    do {
+                        var query: [(String, String)] = [
+                            ("Recursive", "true"),
+                            ("IncludeItemTypes", spec.itemTypes),
+                            ("SortBy", spec.sortBy),
+                            ("SortOrder", "Descending"),
+                            ("Limit", "\(spec.limit)"),
+                            ("Fields", Self.listFields)
+                        ]
+                        if let pid = spec.parentId {
+                            query.insert(("ParentId", pid), at: 0)
+                        }
+                        let page: ItemsPage = try await self.request(
+                            profile: profile,
+                            token: token,
+                            method: "GET",
+                            path: "/Users/\(profile.userId)/Items",
+                            query: query
+                        )
+                        var safeItems = ContentFilterPolicy.filter(page.items, for: profile)
+                        if spec.parentId == nil, !category.genreKeywords.isEmpty {
+                            let keywords = category.genreKeywords
+                            let genreMatched = safeItems.filter { item in
+                                let hay = "\((item.genres ?? []).joined(separator: " ")) \((item.tags ?? []).joined(separator: " ")) \(item.name)".lowercased()
+                                return keywords.contains(where: { hay.contains($0) })
+                            }
+                            if !genreMatched.isEmpty {
+                                safeItems = genreMatched
+                            }
+                        }
+                        let tagged = safeItems.enumerated().map { idx, item in
+                            RankingCandidate(item: item, freshnessOrder: spec.trackFreshness ? idx : nil)
+                        }
+                        return .success(tagged)
+                    } catch {
+                        return .failure(error)
+                    }
+                }
+            }
+
+            for await result in group {
+                switch result {
+                case .success(let batch):
+                    candidates.append(contentsOf: batch)
+                case .failure(let err):
+                    if firstError == nil { firstError = err }
+                }
+            }
+        }
+
+        if candidates.isEmpty, let firstError {
+            throw firstError
+        }
+
+        let ranked = RankingsCalculator.rank(
+            candidates: candidates,
+            category: category,
+            board: board,
+            limit: limit
+        )
+        rankingBoardCache[cacheKey] = (Date(), ranked)
+        return ranked
     }
 
     public func fetchFavorites(profile: ServerProfile, token: String, limit: Int = 60) async throws -> ItemsPage {

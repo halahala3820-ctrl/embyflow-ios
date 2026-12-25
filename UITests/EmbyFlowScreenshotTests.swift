@@ -92,12 +92,39 @@ final class EmbyFlowScreenshotTests: XCTestCase {
                 sleep(1)
                 snap("04_Mine")
             }
+
+            // 4. Open Hot Rankings from iPad Sidebar and verify category switching
+            let rankCell = app.staticTexts["排行榜"].firstMatch
+            XCTAssertTrue(rankCell.waitForExistence(timeout: 4), "iPad sidebar 排行榜 must exist")
+            rankCell.tap()
+            sleep(1)
+            XCTAssertTrue(app.buttons["ranking_cat_movies"].waitForExistence(timeout: 4), "Movies ranking category must exist")
+            XCTAssertTrue(app.buttons["ranking_cat_variety"].waitForExistence(timeout: 4), "Variety ranking category must exist")
+            snap("04b_Rankings")
         } else {
             let mineTab = app.tabBars.buttons["我的"].firstMatch
             if mineTab.waitForExistence(timeout: 3) {
                 mineTab.tap()
                 sleep(1)
                 snap("04_Mine")
+            }
+
+            // 4. Return to Home -> open Hot Rankings via top pill and verify category switching
+            let homeTab = app.tabBars.buttons["首页"].firstMatch
+            if homeTab.waitForExistence(timeout: 3) {
+                homeTab.tap()
+                sleep(1)
+                // Pop back to root if Home stack was deep
+                homeTab.tap()
+                sleep(1)
+                let rankPill = app.buttons["home_rankings_pill"].firstMatch
+                if rankPill.waitForExistence(timeout: 4) {
+                    rankPill.tap()
+                    sleep(1)
+                    XCTAssertTrue(app.buttons["ranking_cat_movies"].waitForExistence(timeout: 4), "Movies ranking category must exist")
+                    XCTAssertTrue(app.buttons["ranking_cat_variety"].waitForExistence(timeout: 4), "Variety ranking category must exist")
+                    snap("04b_Rankings")
+                }
             }
         }
     }

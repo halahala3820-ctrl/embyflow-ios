@@ -89,6 +89,15 @@ public struct HomeView: View {
                     }
                 }
 
+                // Curated Hot Rankings preview shelf (总榜 / 电影 / 电视剧 / 综艺 / 动漫)
+                if !appState.views.isEmpty || appState.isDemoMode {
+                    HomeRankingsPreviewShelf(
+                        horizontalPadding: horizontalPadding,
+                        cardWidth: sizeClass == .regular ? 156 : 126,
+                        refreshNonce: refreshNonce
+                    )
+                }
+
                 // Curated per-category latest rows with natural Chinese channel names (国产电影 / 国产剧 / 欧美剧...)
                 ForEach(appState.views) { view in
                     LazyLibraryRow(
@@ -150,6 +159,28 @@ public struct HomeView: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 7)
                     .background(AppTheme.accent, in: Capsule())
+
+                NavigationLink(value: AppRoute.rankings(.all)) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "flame.fill")
+                            .font(.caption.weight(.bold))
+                        Text("排行榜")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 13)
+                    .padding(.vertical, 7)
+                    .background(
+                        LinearGradient(
+                            colors: [Color(red: 1.0, green: 0.34, blue: 0.16), Color(red: 0.98, green: 0.56, blue: 0.14)],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        ),
+                        in: Capsule()
+                    )
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("home_rankings_pill")
 
                 ForEach(appState.views) { view in
                     NavigationLink(value: AppRoute.library(view)) {

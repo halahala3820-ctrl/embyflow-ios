@@ -6,10 +6,12 @@ public enum AppRoute: Hashable {
     case library(MediaItem)
     case person(PersonRef)
     case genre(String)
+    case rankings(RankingCategory)
 }
 
 public enum SidebarDestination: Hashable {
     case home
+    case rankings
     case libraries
     case library(MediaItem)
     case search
@@ -115,6 +117,9 @@ public struct RootShellView: View {
                     NavigationLink(value: SidebarDestination.home) {
                         Label("首页", systemImage: "play.rectangle.on.rectangle")
                     }
+                    NavigationLink(value: SidebarDestination.rankings) {
+                        Label("排行榜", systemImage: "flame.fill")
+                    }
                     NavigationLink(value: SidebarDestination.libraries) {
                         Label("片库", systemImage: "square.grid.2x2")
                     }
@@ -148,6 +153,8 @@ public struct RootShellView: View {
                     switch sidebarSelection ?? .home {
                     case .home:
                         HomeView()
+                    case .rankings:
+                        RankingsView()
                     case .libraries:
                         LibrariesOverviewView()
                     case .library(let view):
@@ -193,6 +200,8 @@ private extension View {
                 PersonWorksView(person: person)
             case .genre(let genre):
                 SearchView(initialQuery: genre)
+            case .rankings(let category):
+                RankingsView(initialCategory: category)
             }
         }
     }
