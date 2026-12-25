@@ -92,6 +92,10 @@ public actor LocalStreamProxy {
         await engine.updateMaxCacheBytes(bytes)
     }
 
+    public func updatePrefetchAhead(_ count: Int) async {
+        await engine.updatePrefetchAhead(count)
+    }
+
     public func registerStream(
         upstreamURL: URL,
         serverBaseURL: String,
@@ -244,8 +248,8 @@ public actor LocalStreamProxy {
                 return
             }
 
-            // Stream block-by-block in parallel across sockets without blocking the LocalStreamProxy actor!
-            let blockSize: Int64 = 2 * 1024 * 1024
+            // Stream block-by-block in parallel across sockets using the engine's exact dynamic block size (512 KB)!
+            let blockSize = await engine.currentBlockSize()
             var cursor = range.start
             while cursor <= range.end && !cancelBox.isCancelled {
                 let blockIdx = Int(cursor / blockSize)

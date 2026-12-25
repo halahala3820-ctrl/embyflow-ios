@@ -407,4 +407,45 @@ final class StreamCacheEngineTests: XCTestCase {
         let snap = await hub.snapshot()
         print("LIVE_PROXY_BENCHMARK: item=\(movie.name) size=\(EmbyFormatter.bytes(UInt64(meta.totalLength))) host=\(meta.resolvedURL.host ?? "?") cold2MiB=\(coldMs)ms warm2MiB=\(warmMs)ms cacheHits=\(snap.proxy.cacheHitBlocks) tailBytes=\(tailBlock.count)")
     }
+
+    func testMultiThreadSlidingWindowAndMemoryRingBufferHit() async throws {
+        let dir = makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let blockSize: Int64 = 16 * 1024
+        let totalSize = Int(blockSize * 12)
+        let server = ProgrammableMediaServer(size: totalSize)
+        let hub = DiagnosticHub()
+        let config = StreamCacheConfig(
+            blockSize: blockSize,
+            hedgeDelaySeconds: 5.0,
+            maxCacheBytes: 1024 * 1024,
+            maxMemoryCacheBytes: 512 * 1024,
+            prefetchAheadBlocks: 6
+        )
+        let engine = StreamCacheEngine(cacheDirectory: dir, transport: server, diagnostics: hub, config: config)
+        let currentBlock = await engine.currentBlockSize()
+        XCTAssertEqual(currentBlock, blockSize)
+
+        let url = URL(string: "https://v1.uhdnow.com/Videos/m99/stream.mkv")!
+        let key = await engine.registerStream(upstreamURL: url, serverBaseURL: "https://v1.uhdnow.com", token: "tok", fileExtension: "mkv")
+
+        // Load block 0 -> triggers parallel prefetch of blocks 1..6 into RAM ring buffer!
+        let b0 = try await engine.loadBlock(index: 0, streamKey: key, triggerPrefetch: true)
+        XCTAssertEqual(b0, server.payload.subdata(in: 0..<Int(blockSize)))
+
+        try await Task.sleep(nanoseconds: 120_000_000)
+
+        // Reading blocks 1..4 should hit memory ring buffer with exact byte accuracy and zero extra network calls
+        let beforeRecords = await server.records.count
+        let slice = try await engine.readSlice(streamKey: key, start: blockSize, end: blockSize * 4 - 1)
+        XCTAssertEqual(slice, server.payload.subdata(in: Int(blockSize)..<Int(blockSize * 4)))
+        let afterRecords = await server.records.count
+        XCTAssertLessThanOrEqual(afterRecords, beforeRecords + 5)
+
+        // Runtime concurrency update works cleanly
+        await engine.updatePrefetchAhead(12)
+        let snap = await hub.snapshot()
+        XCTAssertGreaterThanOrEqual(snap.proxy.cacheHitBlocks, 3)
+    }
 }

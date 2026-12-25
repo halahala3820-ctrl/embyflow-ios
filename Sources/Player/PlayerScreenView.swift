@@ -1228,6 +1228,27 @@ public struct PlayerScreenView: View {
                                 Text(controller.decodedVideoSummary ?? (statusBanner ?? "等待起播"))
                                     .font(.caption.monospacedDigit())
                                     .foregroundStyle(.white.opacity(0.9))
+
+                                HStack(spacing: 6) {
+                                    Text("传输加速").font(.caption2).foregroundStyle(.secondary)
+                                    Spacer()
+                                    ForEach([(0, "直连"), (4, "4线"), (8, "8线"), (12, "12线")], id: \.0) { threads, label in
+                                        let active = appState.streamConcurrency == threads
+                                        Button(label) {
+                                            appState.streamConcurrency = threads
+                                            appState.preferLocalCacheProxy = threads > 0
+                                            appState.persistState()
+                                            bypassProxyForCurrentItem = (threads == 0)
+                                            showTransientHint(threads == 0 ? "已切单线直连（下集/重播生效）" : "已切 \(threads) 线程并发加速")
+                                        }
+                                        .font(.caption2.weight(.semibold))
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 4)
+                                        .background(active ? AppTheme.accent : Color.white.opacity(0.12), in: Capsule())
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+
                                 Text("手势提示：左半屏上下滑调亮度 · 右半屏上下滑调音量 · 长按 0.5 秒倍速")
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
@@ -1474,7 +1495,7 @@ public struct PlayerScreenView: View {
 
             let playURL: URL
             let modeLabel: String
-            let shouldUseProxy = appState.preferLocalCacheProxy && !bypassProxyForCurrentItem
+            let shouldUseProxy = appState.preferLocalCacheProxy && appState.streamConcurrency > 0 && !bypassProxyForCurrentItem
             if shouldUseProxy,
                let proxyURL = await appState.streamProxy.registerStream(
                     upstreamURL: upstreamURL,
@@ -1483,10 +1504,10 @@ public struct PlayerScreenView: View {
                     fileExtension: source.container
                ) {
                 playURL = proxyURL
-                modeLabel = "分块代理"
+                modeLabel = "\(appState.streamConcurrency)线程加速"
             } else {
                 playURL = upstreamURL
-                modeLabel = "直连"
+                modeLabel = "单线直连"
             }
 
             let specs = source.specBadges.prefix(3).joined(separator: " ")

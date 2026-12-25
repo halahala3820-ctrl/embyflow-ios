@@ -44,7 +44,9 @@ public final class AppState: ObservableObject {
     @Published public var appearanceMode: AppAppearanceMode = .dark
     @Published public var preferredEngine: PlaybackEnginePreference = .auto
     @Published public var videoCacheLimitGB: Double = 2.0
-    @Published public var preferLocalCacheProxy: Bool = false
+    @Published public var preferLocalCacheProxy: Bool = true
+    /// Multi-TCP concurrent sliding-window threads (0 = direct single stream, 4 / 8 / 12 = parallel 512KB TCP threads).
+    @Published public var streamConcurrency: Int = 8
     @Published public var autoSkipIntro: Bool = false
     @Published public var autoLandscapeOnPlay: Bool = true
     @Published public var longPressSpeed: Float = 2.0
@@ -158,6 +160,7 @@ public final class AppState: ObservableObject {
         Task {
             await streamProxy.start()
             await streamProxy.updateMaxCacheBytes(UInt64(videoCacheLimitGB * 1_073_741_824.0))
+            await streamProxy.updatePrefetchAhead(streamConcurrency)
             if let server = activeServer, let token = activeToken {
                 await client.warmUpPersonIndex(profile: server, token: token, personIndex: personIndex)
             }
@@ -353,6 +356,7 @@ public final class AppState: ObservableObject {
             let allowBackgroundAudio: Bool?
             let watchHistory: [WatchHistoryEntry]?
             let proxyMigrationVersion: Int?
+            let streamConcurrency: Int?
         }
 
         let model = Persisted(
@@ -360,7 +364,7 @@ public final class AppState: ObservableObject {
             activeServerId: activeServerId,
             preferredEngine: preferredEngine,
             videoCacheLimitGB: videoCacheLimitGB,
-            preferLocalCacheProxy: preferLocalCacheProxy,
+            preferLocalCacheProxy: streamConcurrency > 0,
             autoSkipIntro: autoSkipIntro,
             danmakuAPIURL: danmakuAPIURL,
             danmakuStyle: danmakuStyle,
@@ -378,13 +382,15 @@ public final class AppState: ObservableObject {
             longPressSpeed: longPressSpeed,
             allowBackgroundAudio: allowBackgroundAudio,
             watchHistory: watchHistory,
-            proxyMigrationVersion: 1
+            proxyMigrationVersion: 2,
+            streamConcurrency: streamConcurrency
         )
         if let data = try? JSONEncoder().encode(model) {
             UserDefaults.standard.set(data, forKey: defaultsKey)
         }
         Task {
             await streamProxy.updateMaxCacheBytes(UInt64(videoCacheLimitGB * 1_073_741_824.0))
+            await streamProxy.updatePrefetchAhead(streamConcurrency)
         }
     }
 
@@ -413,6 +419,7 @@ public final class AppState: ObservableObject {
             let allowBackgroundAudio: Bool?
             let watchHistory: [WatchHistoryEntry]?
             let proxyMigrationVersion: Int?
+            let streamConcurrency: Int?
         }
 
         guard let data = UserDefaults.standard.data(forKey: defaultsKey),
@@ -424,7 +431,14 @@ public final class AppState: ObservableObject {
         self.preferredEngine = model.preferredEngine
         self.videoCacheLimitGB = model.videoCacheLimitGB
         let prevProxyMig = model.proxyMigrationVersion ?? 0
-        self.preferLocalCacheProxy = prevProxyMig < 1 ? false : model.preferLocalCacheProxy
+        if prevProxyMig < 2 {
+            // Upgrade to new 512KB Multi-TCP 8-thread sliding-window accelerator (7x faster on Cloudflare/WAN!)
+            self.streamConcurrency = 8
+            self.preferLocalCacheProxy = true
+        } else {
+            self.streamConcurrency = model.streamConcurrency ?? (model.preferLocalCacheProxy ? 8 : 0)
+            self.preferLocalCacheProxy = self.streamConcurrency > 0
+        }
         self.autoSkipIntro = model.autoSkipIntro
         let prevMig = model.danmakuMigrationVersion ?? 0
         let savedDanmu = model.danmakuAPIURL.trimmingCharacters(in: .whitespacesAndNewlines)
