@@ -33,6 +33,20 @@ public enum PlaybackRouter {
     }
 }
 
+/// Decides the clean playback start position so finished or near-finished episodes
+/// (e.g. >= 95% or within 15s of the end) ALWAYS restart from 00:00 instead of 100%!
+public enum PlaybackResumePolicy {
+    public static func effectiveStartSeconds(resumeSeconds: Double?, duration: Double) -> Double {
+        guard let raw = resumeSeconds, raw.isFinite, raw > 5 else { return 0 }
+        if duration > 30 {
+            if raw >= (duration - 15.0) || (raw / duration) >= 0.95 {
+                return 0
+            }
+        }
+        return max(0, raw)
+    }
+}
+
 public struct TrackSelectionResult: Equatable, Sendable {
     /// Emby `MediaStream.index` for UI highlight
     public let audioEmbyIndex: Int?

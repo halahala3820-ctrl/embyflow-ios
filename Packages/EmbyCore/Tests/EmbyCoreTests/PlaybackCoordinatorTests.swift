@@ -157,4 +157,20 @@ final class PlaybackCoordinatorTests: XCTestCase {
         XCTAssertEqual(pickedUnmarked.subtitleEmbyIndex, 2, "Unmarked English subtitle must auto-select when no Chinese track exists")
         XCTAssertEqual(pickedUnmarked.subtitleMpvId, 1)
     }
+
+    func testPlaybackResumePolicyResetsFinishedAndNearEndEpisodes() {
+        // Negligible start offset -> 0
+        XCTAssertEqual(PlaybackResumePolicy.effectiveStartSeconds(resumeSeconds: 3.5, duration: 2700), 0)
+        // Normal mid-episode resume -> preserved
+        XCTAssertEqual(PlaybackResumePolicy.effectiveStartSeconds(resumeSeconds: 1200, duration: 2700), 1200)
+        // 100% finished episode -> reset to 0!
+        XCTAssertEqual(PlaybackResumePolicy.effectiveStartSeconds(resumeSeconds: 2700, duration: 2700), 0)
+        // >= 95% near-end episode -> reset to 0!
+        XCTAssertEqual(PlaybackResumePolicy.effectiveStartSeconds(resumeSeconds: 2580, duration: 2700), 0)
+        // Within 15s of end -> reset to 0!
+        XCTAssertEqual(PlaybackResumePolicy.effectiveStartSeconds(resumeSeconds: 110, duration: 120), 0)
+        // Nil / NaN -> 0
+        XCTAssertEqual(PlaybackResumePolicy.effectiveStartSeconds(resumeSeconds: nil, duration: 2700), 0)
+        XCTAssertEqual(PlaybackResumePolicy.effectiveStartSeconds(resumeSeconds: .nan, duration: 2700), 0)
+    }
 }

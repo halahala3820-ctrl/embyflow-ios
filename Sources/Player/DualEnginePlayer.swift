@@ -134,6 +134,7 @@ public final class DualEngineController: ObservableObject {
     // MPVKit backend controller & last load request (enables instant live Metal <-> OpenGL switching!)
     fileprivate var mpvHost: MPVEngineHost?
     private var lastMPVLoad: (url: URL, headers: [String: String], audioId: Int?, subtitleId: Int?, externalSub: URL?, allowAutoSubtitle: Bool, duration: Double)?
+    private var activeLoadToken: UInt64 = 0
     private var mpvPausedForCache: Bool = false
     private var mpvCoreIdle: Bool = false
     private var mpvIsPaused: Bool = false
@@ -172,6 +173,26 @@ public final class DualEngineController: ObservableObject {
         )
     }
 
+    /// Immediately stops the outgoing episode and zeroes scrubber/progress state the instant the user taps "下一集" or picks another episode,
+    /// preventing stale 100% EOF/time-pos events from leaking onto the next episode while PlaybackInfo is loading!
+    public func prepareForEpisodeSwitch(nextDuration: Double) {
+        activeLoadToken &+= 1
+        let nextToken = activeLoadToken
+        stopInternal(pauseMPV: false)
+        mpvHost?.stopForTrackSwitch(newToken: nextToken)
+        duration = max(1, nextDuration)
+        currentTime = 0
+        bufferedSeconds = 0
+        cacheSpeedBytesPerSec = 0
+        mpvPausedForCache = true
+        mpvCoreIdle = true
+        mpvIsPaused = false
+        isPlaying = false
+        isBuffering = true
+        decodedVideoSummary = nil
+        recentMPVWarnings = []
+    }
+
     public func load(
         url: URL,
         engine: ActivePlaybackEngine,
@@ -183,6 +204,8 @@ public final class DualEngineController: ObservableObject {
         allowAutoSubtitle: Bool = false,
         fallbackDuration: Double
     ) {
+        activeLoadToken &+= 1
+        let loadToken = activeLoadToken
         let reuseMPV = (activeEngine == .mpvKit && engine == .mpvKit && mpvHost != nil && mpvHost?.backend == activeRenderBackend)
         stopInternal(pauseMPV: !reuseMPV)
         if !reuseMPV && engine == .mpvKit && mpvHost != nil {
@@ -219,7 +242,8 @@ public final class DualEngineController: ObservableObject {
                 externalSubtitleURL: externalSubtitleURL,
                 allowAutoSubtitle: allowAutoSubtitle,
                 rate: playbackRate,
-                hwdecEnabled: isHardwareDecodeEnabled
+                hwdecEnabled: isHardwareDecodeEnabled,
+                loadToken: loadToken
             )
             #else
             loadAVPlayer(url: url, headers: headers, startSeconds: startSeconds)
@@ -446,9 +470,11 @@ public final class DualEngineController: ObservableObject {
 
     fileprivate func ensureMPVHost() -> MPVEngineHost {
         if let existing = mpvHost, existing.backend == activeRenderBackend { return existing }
-        let host = MPVEngineHost(backend: activeRenderBackend) { [weak self] update in
+        let host = MPVEngineHost(backend: activeRenderBackend) { [weak self] token, update in
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                // Drop ANY stale in-flight event emitted by a previous episode (prevents 100% scrubber/EOF leakage!)
+                if token != 0 && token != self.activeLoadToken { return }
                 switch update {
                 case .timePos(let t):
                     self.currentTime = t
@@ -513,7 +539,7 @@ fileprivate enum MPVEventUpdate: Sendable {
 fileprivate final class MPVEngineHost: NSObject, @unchecked Sendable {
     let backend: MPVRenderBackend
     private let queue = DispatchQueue(label: "com.embyflow.mpv", qos: .userInitiated)
-    private let onUpdate: @Sendable (MPVEventUpdate) -> Void
+    private let onUpdate: @Sendable (UInt64, MPVEventUpdate) -> Void
     private var allowBackgroundAudio: Bool = false
 
     #if canImport(Libmpv)
@@ -522,13 +548,15 @@ fileprivate final class MPVEngineHost: NSObject, @unchecked Sendable {
     private var pendingLoad: (() -> Void)?
     private var pendingExternalSubtitleURL: URL?
     private var isFileLoaded: Bool = false
+    private var isAwaitingNewFile: Bool = false
+    private var currentLoadToken: UInt64 = 0
     private var currentAspectMode: VideoAspectMode = .fit
     private var currentSubScale: Double = 1.0
     private var currentSubDelay: Double = 0.0
     private var currentSubPos: Int = 96
     #endif
 
-    init(backend: MPVRenderBackend, onUpdate: @escaping @Sendable (MPVEventUpdate) -> Void) {
+    init(backend: MPVRenderBackend, onUpdate: @escaping @Sendable (UInt64, MPVEventUpdate) -> Void) {
         self.backend = backend
         self.onUpdate = onUpdate
         super.init()
@@ -553,7 +581,7 @@ fileprivate final class MPVEngineHost: NSObject, @unchecked Sendable {
         #if canImport(Libmpv)
         guard self.mpv == nil else { return }
         guard let handle = mpv_create() else {
-            self.onUpdate(.loadFailed("无法创建 libmpv 播放实例"))
+            self.onUpdate(0, .loadFailed("无法创建 libmpv 播放实例"))
             return
         }
 
@@ -575,7 +603,7 @@ fileprivate final class MPVEngineHost: NSObject, @unchecked Sendable {
         let initStatus = mpv_initialize(handle)
         guard initStatus >= 0 else {
             mpv_terminate_destroy(handle)
-            self.onUpdate(.loadFailed("Metal 渲染初始化失败（\(initStatus)），可切 OpenGL 兼容模式"))
+            self.onUpdate(0, .loadFailed("Metal 渲染初始化失败（\(initStatus)），可切 OpenGL 兼容模式"))
             return
         }
 
@@ -590,7 +618,7 @@ fileprivate final class MPVEngineHost: NSObject, @unchecked Sendable {
         #if canImport(Libmpv)
         guard self.mpv == nil else { return }
         guard let handle = mpv_create() else {
-            self.onUpdate(.loadFailed("无法创建 libmpv 播放实例"))
+            self.onUpdate(0, .loadFailed("无法创建 libmpv 播放实例"))
             return
         }
 
@@ -605,7 +633,7 @@ fileprivate final class MPVEngineHost: NSObject, @unchecked Sendable {
         let initStatus = mpv_initialize(handle)
         guard initStatus >= 0 else {
             mpv_terminate_destroy(handle)
-            self.onUpdate(.loadFailed("OpenGL 渲染初始化失败（\(initStatus)）"))
+            self.onUpdate(0, .loadFailed("OpenGL 渲染初始化失败（\(initStatus)）"))
             return
         }
 
@@ -630,7 +658,7 @@ fileprivate final class MPVEngineHost: NSObject, @unchecked Sendable {
         }
         guard status >= 0, let glCtx else {
             mpv_terminate_destroy(handle)
-            self.onUpdate(.loadFailed("OpenGL Render Context 创建失败（\(status)）"))
+            self.onUpdate(0, .loadFailed("OpenGL Render Context 创建失败（\(status)）"))
             return
         }
         self.mpvGL = glCtx
@@ -702,6 +730,21 @@ fileprivate final class MPVEngineHost: NSObject, @unchecked Sendable {
     }
     #endif
 
+    func stopForTrackSwitch(newToken: UInt64) {
+        #if canImport(Libmpv)
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.currentLoadToken = newToken
+            self.isAwaitingNewFile = true
+            self.isFileLoaded = false
+            self.pendingExternalSubtitleURL = nil
+            self.pendingLoad = nil
+            guard self.mpv != nil else { return }
+            self.runCommand(["stop"])
+        }
+        #endif
+    }
+
     func load(
         url: URL,
         headers: [String: String],
@@ -711,13 +754,19 @@ fileprivate final class MPVEngineHost: NSObject, @unchecked Sendable {
         externalSubtitleURL: URL?,
         allowAutoSubtitle: Bool,
         rate: Float,
-        hwdecEnabled: Bool
+        hwdecEnabled: Bool,
+        loadToken: UInt64
     ) {
         #if canImport(Libmpv)
         queue.async { [weak self] in
             guard let self else { return }
+            self.currentLoadToken = loadToken
+            self.isAwaitingNewFile = true
+            self.isFileLoaded = false
             let execute: () -> Void = {
                 guard let handle = self.mpv else { return }
+                self.currentLoadToken = loadToken
+                self.isAwaitingNewFile = true
                 self.isFileLoaded = false
                 if let ua = headers["User-Agent"] {
                     mpv_set_option_string(handle, "user-agent", ua)
@@ -754,10 +803,7 @@ fileprivate final class MPVEngineHost: NSObject, @unchecked Sendable {
                 var speed = Double(rate)
                 mpv_set_property(handle, "speed", MPV_FORMAT_DOUBLE, &speed)
 
-                var flag: Int32 = 0
-                mpv_set_property(handle, "pause", MPV_FORMAT_FLAG, &flag)
-                self.onUpdate(.paused(false))
-
+                // Issue `loadfile` BEFORE unpausing so we NEVER resume a previous 100%-EOF file held by `keep-open=yes`!
                 self.pendingExternalSubtitleURL = externalSubtitleURL
                 self.runCommand(["loadfile", url.absoluteString, "replace"])
             }
@@ -973,7 +1019,7 @@ fileprivate final class MPVEngineHost: NSObject, @unchecked Sendable {
             }
         }
         if w > 0 && h > 0 {
-            self.onUpdate(.videoStats("\(w)×\(h) · \(hwdecText) · \(backend.shortLabel)"))
+            self.onUpdate(self.currentLoadToken, .videoStats("\(w)×\(h) · \(hwdecText) · \(backend.shortLabel)"))
         }
     }
 
@@ -983,6 +1029,7 @@ fileprivate final class MPVEngineHost: NSObject, @unchecked Sendable {
             while let eventPtr = mpv_wait_event(handle, 0) {
                 let event = eventPtr.pointee
                 if event.event_id == MPV_EVENT_NONE { break }
+                let token = self.currentLoadToken
 
                 if event.event_id == MPV_EVENT_LOG_MESSAGE, let dataPtr = event.data {
                     let msg = dataPtr.assumingMemoryBound(to: mpv_event_log_message.self).pointee
@@ -990,58 +1037,66 @@ fileprivate final class MPVEngineHost: NSObject, @unchecked Sendable {
                     let text = (msg.text.map { String(cString: $0) } ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                     if !text.isEmpty {
                         let line = "[\(prefix)] \(text)"
-                        self.onUpdate(.logWarning(line))
+                        self.onUpdate(token, .logWarning(line))
                         Task { await DiagnosticHub.shared.log(.warn, category: "MPV/\(prefix)", text) }
                     }
                 } else if event.event_id == MPV_EVENT_FILE_LOADED || event.event_id == MPV_EVENT_PLAYBACK_RESTART || event.event_id == MPV_EVENT_VIDEO_RECONFIG {
                     if event.event_id == MPV_EVENT_FILE_LOADED {
+                        self.isAwaitingNewFile = false
                         self.isFileLoaded = true
+                        // Unpause cleanly once the NEW file is loaded (keeps keep-open EOF from pausing next episode!)
+                        var playFlag: Int32 = 0
+                        mpv_set_property(handle, "pause", MPV_FORMAT_FLAG, &playFlag)
                         if let extSub = self.pendingExternalSubtitleURL {
                             self.pendingExternalSubtitleURL = nil
                             let target = extSub.isFileURL ? extSub.path : extSub.absoluteString
                             self.runCommand(["sub-add", target, "select"])
                         }
                     }
+                    guard !self.isAwaitingNewFile else { continue }
                     var pausedFlag: Int32 = 0
                     if mpv_get_property(handle, "pause", MPV_FORMAT_FLAG, &pausedFlag) >= 0 {
-                        self.onUpdate(.paused(pausedFlag != 0))
+                        self.onUpdate(token, .paused(pausedFlag != 0))
                     }
                     if event.event_id == MPV_EVENT_PLAYBACK_RESTART {
-                        self.onUpdate(.pausedForCache(false))
-                        self.onUpdate(.coreIdle(false))
+                        self.onUpdate(token, .pausedForCache(false))
+                        self.onUpdate(token, .coreIdle(false))
                     }
                     self.emitCurrentVideoStats(handle: handle)
                 } else if event.event_id == MPV_EVENT_END_FILE, let dataPtr = event.data {
                     let endInfo = dataPtr.assumingMemoryBound(to: mpv_event_end_file.self).pointee
                     if endInfo.reason == MPV_END_FILE_REASON_ERROR {
-                        self.onUpdate(.loadFailed("视频流加载失败（错误码 \(endInfo.error)）"))
-                    } else if endInfo.reason == MPV_END_FILE_REASON_EOF {
-                        self.onUpdate(.eof)
+                        self.onUpdate(token, .loadFailed("视频流加载失败（错误码 \(endInfo.error)）"))
+                    } else if endInfo.reason == MPV_END_FILE_REASON_EOF && !self.isAwaitingNewFile {
+                        self.onUpdate(token, .eof)
                     }
                 } else if event.event_id == MPV_EVENT_PROPERTY_CHANGE, let dataPtr = event.data {
+                    // Completely ignore old-episode property callbacks (especially time-pos=100% and eof-reached=true!)
+                    // while awaiting the newly requested episode's `MPV_EVENT_FILE_LOADED`!
+                    guard !self.isAwaitingNewFile else { continue }
                     let prop = dataPtr.assumingMemoryBound(to: mpv_event_property.self).pointee
                     let name = String(cString: prop.name)
                     if prop.format == MPV_FORMAT_DOUBLE, let valPtr = prop.data {
                         let val = valPtr.assumingMemoryBound(to: Double.self).pointee
                         switch name {
-                        case "time-pos": self.onUpdate(.timePos(val))
-                        case "duration": self.onUpdate(.duration(val))
-                        case "demuxer-cache-duration": self.onUpdate(.cacheDuration(val))
+                        case "time-pos": self.onUpdate(token, .timePos(val))
+                        case "duration": self.onUpdate(token, .duration(val))
+                        case "demuxer-cache-duration": self.onUpdate(token, .cacheDuration(val))
                         default: break
                         }
                     } else if prop.format == MPV_FORMAT_FLAG, let valPtr = prop.data {
                         let flag = valPtr.assumingMemoryBound(to: Int32.self).pointee != 0
                         switch name {
-                        case "pause": self.onUpdate(.paused(flag))
-                        case "paused-for-cache": self.onUpdate(.pausedForCache(flag))
-                        case "core-idle": self.onUpdate(.coreIdle(flag))
-                        case "eof-reached": if flag { self.onUpdate(.eof) }
+                        case "pause": self.onUpdate(token, .paused(flag))
+                        case "paused-for-cache": self.onUpdate(token, .pausedForCache(flag))
+                        case "core-idle": self.onUpdate(token, .coreIdle(flag))
+                        case "eof-reached": if flag { self.onUpdate(token, .eof) }
                         default: break
                         }
                     } else if prop.format == MPV_FORMAT_INT64, let valPtr = prop.data {
                         let val = valPtr.assumingMemoryBound(to: Int64.self).pointee
                         if name == "cache-speed" {
-                            self.onUpdate(.cacheSpeed(Double(val)))
+                            self.onUpdate(token, .cacheSpeed(Double(val)))
                         }
                     }
                 }

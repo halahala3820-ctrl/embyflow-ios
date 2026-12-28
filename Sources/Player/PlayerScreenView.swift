@@ -433,6 +433,7 @@ public struct PlayerScreenView: View {
             UIApplication.shared.isIdleTimerDisabled = playing
         }
         .onChange(of: controller.currentTime) { newTime in
+            guard controller.isPlaying && !controller.isBuffering && controller.duration > 30 else { return }
             // 1. Custom per-series Skip Intro (works even without Emby chapter markers)
             let customSkip = currentSeriesSkipConfig
             if !hasAutoSkippedIntro && customSkip.introSeconds > 5 && newTime > 1 && newTime < customSkip.introSeconds - 1 {
@@ -1509,11 +1510,16 @@ public struct PlayerScreenView: View {
                 ? .mpvKit
                 : .avPlayer
             statusBanner = "\(chosenEngine == .mpvKit ? "MPVKit 硬解" : "AVPlayer") · 本地离线"
+            let offlineStart = PlaybackResumePolicy.effectiveStartSeconds(
+                resumeSeconds: overrideResumeSeconds ?? item.userData?.resumeSeconds,
+                duration: item.runtimeSeconds
+            )
+            overrideResumeSeconds = nil
             controller.load(
                 url: localFileURL,
                 engine: chosenEngine,
                 headers: [:],
-                startSeconds: item.userData?.resumeSeconds ?? 0,
+                startSeconds: offlineStart,
                 initialAudioMpvId: nil,
                 initialSubtitleMpvId: nil,
                 externalSubtitleURL: nil,
@@ -1614,7 +1620,9 @@ public struct PlayerScreenView: View {
             }
 
             let stateRef = appState
+            let boundItemId = item.id
             controller.onPlaybackEnded = { [weak stateRef] in
+                guard currentItem.id == boundItemId else { return }
                 if hasNextEpisode {
                     playNextEpisode()
                 } else {
@@ -1622,6 +1630,7 @@ public struct PlayerScreenView: View {
                 }
             }
             controller.onLoadFailed = { reason in
+                guard currentItem.id == boundItemId else { return }
                 if !bypassProxyForCurrentItem && !hasAutoRetriedDirect && appState.preferLocalCacheProxy {
                     hasAutoRetriedDirect = true
                     bypassProxyForCurrentItem = true
@@ -1633,7 +1642,16 @@ public struct PlayerScreenView: View {
                 }
             }
 
-            let resumeStart = overrideResumeSeconds ?? item.userData?.resumeSeconds ?? 0
+            let expectedDuration = max(item.runtimeSeconds, Double(source.runTimeTicks ?? 0) / 10_000_000.0)
+            let resumeStart: Double
+            if let explicitResume = overrideResumeSeconds {
+                resumeStart = max(0, explicitResume)
+            } else {
+                resumeStart = PlaybackResumePolicy.effectiveStartSeconds(
+                    resumeSeconds: item.userData?.resumeSeconds,
+                    duration: expectedDuration
+                )
+            }
             overrideResumeSeconds = nil
             controller.setSubtitleAppearance(
                 scale: appState.subtitleScale,
@@ -1650,7 +1668,7 @@ public struct PlayerScreenView: View {
                 initialSubtitleMpvId: tracks.subtitleMpvId,
                 externalSubtitleURL: externalSubURL,
                 allowAutoSubtitle: source.subtitleStreams.isEmpty && !effectiveSubtitlesDisabled,
-                fallbackDuration: item.runtimeSeconds
+                fallbackDuration: expectedDuration
             )
             startStartupWatchdog(initialPos: resumeStart, usedProxy: shouldUseProxy)
 
@@ -1662,7 +1680,7 @@ public struct PlayerScreenView: View {
                 itemId: item.id,
                 mediaSourceId: source.id,
                 playSessionId: playSessionId,
-                positionSeconds: controller.currentTime
+                positionSeconds: resumeStart
             )
             startBackgroundLoops()
             scheduleAutoHideControls()
@@ -2208,8 +2226,16 @@ public struct PlayerScreenView: View {
             }
         }
         appState.recordWatchHistory(item: currentItem, positionSeconds: prevPos, durationSeconds: controller.duration)
+        let nextItem = request.queue[targetIndex]
         cancelNextEpisodeCountdown(markDismissed: false)
         startupWatchdogTask?.cancel()
+        // Immediately stop the outgoing 100%-finished episode & zero the scrubber before async PlaybackInfo fetch!
+        controller.prepareForEpisodeSwitch(nextDuration: nextItem.runtimeSeconds)
+        proxyBufferedSeconds = 0
+        scrubberPreviewTime = nil
+        seekPreviewHUD = nil
+        hasAutoSkippedIntro = false
+        hasAutoSkippedOutro = false
         dismissedNextCountdown = false
         bypassProxyForCurrentItem = false
         hasAutoRetriedDirect = false
@@ -2219,7 +2245,7 @@ public struct PlayerScreenView: View {
         danmakuQuickSources = []
         activeDanmakuAnimeId = nil
         queueIndex = targetIndex
-        currentItem = request.queue[targetIndex]
+        currentItem = nextItem
     }
 
     private func setupRemoteCommandCenter() {
